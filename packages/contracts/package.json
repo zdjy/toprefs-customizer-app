@@ -1,0 +1,19 @@
+{
+  "name": "@toprefs-customizer/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "前后端共享的接口契约类型（当前含统一响应体与错误码），仅提供类型，不提供运行时实现",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

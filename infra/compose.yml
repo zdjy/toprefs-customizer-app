@@ -1,0 +1,40 @@
+# 本机隔离数据库。开发库 db 持久化，测试库 db-test 每次运行重建，均只绑定回环地址。
+name: toprefs-customizer-local
+
+services:
+  db:
+    image: postgres:18-alpine
+    container_name: toprefs-customizer-db
+    environment:
+      POSTGRES_DB: ${DB_NAME:-customizer}
+      POSTGRES_USER: ${DB_USER:-customizer}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-customizer_local_dev}
+    ports:
+      - "127.0.0.1:${DB_PORT:-55432}:5432"
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  db-test:
+    image: postgres:18-alpine
+    container_name: toprefs-customizer-test-db
+    environment:
+      POSTGRES_DB: ${TEST_DB_NAME:-customizer_test}
+      POSTGRES_USER: ${DB_USER:-customizer}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-customizer_local_dev}
+    ports:
+      - "127.0.0.1:${TEST_DB_PORT:-55433}:5432"
+    tmpfs:
+      - /var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  db-data:

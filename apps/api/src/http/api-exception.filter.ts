@@ -1,0 +1,43 @@
+import { ArgumentsHost, Catch, HttpException, Logger, type ExceptionFilter } from '@nestjs/common'
+import type { ApiErrorEnvelope } from '@toprefs-customizer/contracts'
+import { describeHttpError, resolveHttpStatus } from './error-response'
+import { buildResponseMeta } from './response-meta'
+
+/** 只依赖用到的响应能力，避免为一个过滤器引入额外类型依赖。 */
+interface HttpResponseLike {
+  status(code: number): { json(body: ApiErrorEnvelope): void }
+  setHeader(name: string, value: string): void
+}
+
+/**
+ * 统一失败信封。4xx 使用既定安全提示，5xx 只记录异常类型名，不把堆栈或原始错误写给客户端。
+ */
+@Catch()
+export class ApiExceptionFilter implements ExceptionFilter {
+  private readonly logger = new Logger(ApiExceptionFilter.name)
+
+  catch(exception: unknown, host: ArgumentsHost): void {
+    const status = resolveHttpStatus(exception)
+    const meta = buildResponseMeta()
+    const body: ApiErrorEnvelope = {
+      ok: false,
+      error: describeHttpError(status),
+      meta,
+    }
+
+    if (status >= 500) {
+      this.logger.error(`未处理的服务端异常：${describeExceptionForLog(exception)}`)
+    }
+
+    const response = host.switchToHttp().getResponse<HttpResponseLike>()
+    response.setHeader('x-request-id', meta.requestId)
+    response.status(status).json(body)
+  }
+}
+
+function describeExceptionForLog(exception: unknown): string {
+  if (exception instanceof HttpException) {
+    return `HttpException(${exception.getStatus()})`
+  }
+  return exception instanceof Error ? exception.name : 'unknown_error'
+}
