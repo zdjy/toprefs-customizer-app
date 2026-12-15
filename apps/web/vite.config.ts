@@ -12,6 +12,7 @@ export default defineConfig({
   plugins: [vue(), tailwindcss()],
   resolve: {
     alias: {
+      '@toprefs-customizer/design-core': fileURLToPath(new URL('../../packages/design-core/src/index.ts', import.meta.url)),
       '@': fileURLToPath(new URL('./src', import.meta.url)),
     },
   },

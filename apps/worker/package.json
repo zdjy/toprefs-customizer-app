@@ -1,0 +1,12 @@
+{
+  "name": "@toprefs-customizer/worker",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": { "build": "tsc -p tsconfig.json", "typecheck": "tsc -p tsconfig.json --noEmit" },
+  "dependencies": {
+    "@toprefs-customizer/design-core": "0.1.0",
+    "pdfkit": "0.21.0",
+    "sharp": "0.35.6"
+  },
+  "devDependencies": { "@types/node": "22.20.8", "typescript": "5.9.3" }
+}

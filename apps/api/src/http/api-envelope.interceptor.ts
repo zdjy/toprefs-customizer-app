@@ -1,4 +1,4 @@
-import { CallHandler, ExecutionContext, Injectable, NestInterceptor } from '@nestjs/common'
+import { CallHandler, ExecutionContext, Injectable, NestInterceptor, StreamableFile } from '@nestjs/common'
 import type { ApiSuccessEnvelope } from '@toprefs-customizer/contracts'
 import { map, type Observable } from 'rxjs'
 import { buildResponseMeta } from './response-meta'
@@ -13,10 +13,12 @@ interface HttpResponseLike {
  * 失败不在此处理：抛出的异常由 ApiExceptionFilter 生成失败信封。
  */
 @Injectable()
-export class ApiEnvelopeInterceptor implements NestInterceptor<unknown, ApiSuccessEnvelope<unknown>> {
-  intercept(context: ExecutionContext, next: CallHandler<unknown>): Observable<ApiSuccessEnvelope<unknown>> {
+export class ApiEnvelopeInterceptor implements NestInterceptor<unknown, ApiSuccessEnvelope<unknown> | StreamableFile> {
+  intercept(context: ExecutionContext, next: CallHandler<unknown>): Observable<ApiSuccessEnvelope<unknown> | StreamableFile> {
     const meta = buildResponseMeta()
-    context.switchToHttp().getResponse<HttpResponseLike>().setHeader('x-request-id', meta.requestId)
-    return next.handle().pipe(map(data => ({ ok: true, data, meta })))
+    const response = context.switchToHttp().getResponse<HttpResponseLike>()
+    response.setHeader('Cache-Control', 'no-store')
+    response.setHeader('x-request-id', meta.requestId)
+    return next.handle().pipe(map(data => data instanceof StreamableFile ? data : { ok: true, data, meta }))
   }
 }

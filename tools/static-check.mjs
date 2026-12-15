@@ -14,6 +14,8 @@ const SKIP_DIRECTORIES = new Set([
   'test-results',
   '.local-preview',
   '.git',
+  // 工作树是独立检出与独立检查单元，不递归扫描其源码或检查器示例。
+  '.worktrees',
 ])
 const CODE_EXTENSIONS = new Set(['.ts', '.mts', '.js', '.mjs', '.vue'])
 const failures = []
@@ -95,6 +97,149 @@ for (const app of ['api', 'web']) {
   if (appConfig.extends !== '../../tsconfig.base.json') {
     failures.push(`apps/${app}/tsconfig.json 未继承统一严格基线`)
   }
+}
+
+// 规则 5：应用代码用框架日志或统一错误出口，只有进程入口保留启动摘要。
+const LOG_SOURCE_PREFIXES = ['apps/api/src/', 'apps/web/src/', 'apps/worker/src/', 'packages/']
+for (const file of files) {
+  const rel = relative(file)
+  if (!CODE_EXTENSIONS.has(path.extname(file)) || rel === 'apps/api/src/main.ts') {
+    continue
+  }
+  if (!LOG_SOURCE_PREFIXES.some(prefix => rel.startsWith(prefix))) {
+    continue
+  }
+  read(file)
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (/\bconsole\.\w+\s*\(/.test(line)) {
+        failures.push(`${rel}:${index + 1} 应用代码使用了 console，改用框架日志或统一错误出口`)
+      }
+    })
+}
+
+// 规则 6：禁止 @ts-ignore 与 enum，类型绕过必须用带原因的 @ts-expect-error。
+for (const file of files) {
+  if (!CODE_EXTENSIONS.has(path.extname(file)) || relative(file).startsWith('tools/static-check')) {
+    continue
+  }
+  const rel = relative(file)
+  read(file)
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (/@ts-ignore\b/.test(line)) {
+        failures.push(`${rel}:${index + 1} 使用了 @ts-ignore，改用带原因的 @ts-expect-error`)
+      }
+      if (/^\s*(?:export\s+)?enum\s+\w+/.test(line)) {
+        failures.push(`${rel}:${index + 1} 使用了 enum，改用字符串字面量联合`)
+      }
+    })
+}
+
+// 规则 7：模板不直接注入 HTML，避免把用户输入拼进页面。
+for (const file of files) {
+  if (path.extname(file) !== '.vue') {
+    continue
+  }
+  const rel = relative(file)
+  read(file)
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (/\sv-html\b/.test(line)) {
+        failures.push(`${rel}:${index + 1} 使用了 v-html`)
+      }
+    })
+}
+
+// 规则 8：Vue 模板与样式不得写内联样式或十六进制颜色，颜色与圆角取语义令牌。
+for (const file of files) {
+  if (path.extname(file) !== '.vue') {
+    continue
+  }
+  const rel = relative(file)
+  let inScript = false
+  read(file)
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (/<script\b/i.test(line)) {
+        inScript = true
+      }
+      if (!inScript) {
+        if (/\s:?style\s*=/.test(line)) {
+          failures.push(`${rel}:${index + 1} 模板或样式使用了内联 style`)
+        }
+        if (/#[0-9a-fA-F]{3,8}\b/.test(line)) {
+          failures.push(`${rel}:${index + 1} 模板或样式出现十六进制颜色，改用语义令牌`)
+        }
+      }
+      if (/<\/script>/i.test(line)) {
+        inScript = false
+      }
+    })
+}
+
+// 规则 9：通信只在 apps/web/src/api 内出现，组件与 store 经业务请求函数调用。
+for (const file of files) {
+  if (!CODE_EXTENSIONS.has(path.extname(file))) {
+    continue
+  }
+  const rel = relative(file)
+  if (!rel.startsWith('apps/web/src/') || rel.startsWith('apps/web/src/api/')) {
+    continue
+  }
+  const source = read(file)
+  if (/from\s+['"]ofetch['"]/.test(source)) {
+    failures.push(`${rel} 直接引用了 ofetch，改用 src/api/ 的请求函数`)
+  }
+  if (/\bfetch\s*\(/.test(source)) {
+    failures.push(`${rel} 直接调用了 fetch，改用 src/api/ 的请求函数`)
+  }
+  if (/['"`]\/api\//.test(source)) {
+    failures.push(`${rel} 包含 API 路径，移入 src/api/ 的业务目录`)
+  }
+  if (/import\s*\{[^}]*\b(?:request|requestBinary)\b[^}]*\}\s*from\s*['"][^'"]*api\/client['"]/.test(source)) {
+    failures.push(`${rel} 直接引用通用请求函数，改用 src/api/ 的业务请求函数`)
+  }
+}
+
+// 规则 10：错误码只在 packages/contracts 登记，并与服务端通用错误映射保持一致。
+const contractsSource = read(path.join(ROOT, 'packages/contracts/src/index.ts'))
+const errorResponseSource = read(path.join(ROOT, 'apps/api/src/http/error-response.ts'))
+const errorCodeBlock = contractsSource.match(/export type ApiErrorCode\s*=\s*([\s\S]*?)\n\n/)?.[1] ?? ''
+const contractCodes = new Set([...errorCodeBlock.matchAll(/'([a-z0-9_]+)'/g)].map(match => match[1]))
+const messageBlock = errorResponseSource.match(/CLIENT_ERROR_MESSAGES[^=]*=\s*\{([\s\S]*?)\n\}/)?.[1] ?? ''
+const mappedCodes = new Set([...messageBlock.matchAll(/^\s*([a-z0-9_]+):/gm)].map(match => match[1]))
+if (contractCodes.size === 0 || mappedCodes.size === 0) {
+  failures.push('无法解析 ApiErrorCode 或 CLIENT_ERROR_MESSAGES，请检查错误码登记格式')
+} else {
+  for (const code of contractCodes) {
+    if (!mappedCodes.has(code)) {
+      failures.push(`错误码 ${code} 已在 packages/contracts 登记，但缺少服务端安全提示映射`)
+    }
+  }
+  for (const code of mappedCodes) {
+    if (!contractCodes.has(code)) {
+      failures.push(`服务端错误映射 ${code} 未在 packages/contracts 的 ApiErrorCode 登记`)
+    }
+  }
+}
+
+// 规则 11：数据库主键默认值用 PostgreSQL 18 的 uuidv7()，不用 v4 生成器。
+for (const file of files) {
+  const rel = relative(file)
+  if (!(rel.startsWith('apps/api/src/database/') || rel.startsWith('apps/api/drizzle/'))) {
+    continue
+  }
+  if (!['.ts', '.sql'].includes(path.extname(file))) {
+    continue
+  }
+  read(file)
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (/defaultRandom\s*\(/.test(line) || /gen_random_uuid\s*\(/i.test(line)) {
+        failures.push(`${rel}:${index + 1} 使用了 v4 主键生成器，主键默认值改用 uuidv7()`)
+      }
+    })
 }
 
 if (failures.length > 0) {

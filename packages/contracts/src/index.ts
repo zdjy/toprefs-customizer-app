@@ -47,3 +47,12 @@ export interface ApiErrorEnvelope {
 }
 
 export type ApiEnvelope<T> = ApiSuccessEnvelope<T> | ApiErrorEnvelope
+
+/** 仅用于显式启用的合成数据技术检查，不是客户导出契约。 */
+export interface TextOutputResult {
+  document: import('@toprefs-customizer/design-core').DesignDocument
+  layout: import('@toprefs-customizer/design-core').OutlineLayout
+  generatorVersion: string
+  pngBase64: string
+  pdfBase64: string
+}

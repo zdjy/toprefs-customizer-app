@@ -1,6 +1,7 @@
 import { ArgumentsHost, Catch, HttpException, Logger, type ExceptionFilter } from '@nestjs/common'
 import type { ApiErrorEnvelope } from '@toprefs-customizer/contracts'
 import { describeHttpError, resolveHttpStatus } from './error-response'
+import { TextCheckError } from '../text-check/text-check.error'
 import { buildResponseMeta } from './response-meta'
 
 /** 只依赖用到的响应能力，避免为一个过滤器引入额外类型依赖。 */
@@ -21,7 +22,9 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const meta = buildResponseMeta()
     const body: ApiErrorEnvelope = {
       ok: false,
-      error: describeHttpError(status),
+      error: exception instanceof TextCheckError
+        ? { code: 'invalid_request', message: exception.safeMessage, details: { reason: exception.reason } }
+        : describeHttpError(status),
       meta,
     }
 
@@ -30,6 +33,7 @@ export class ApiExceptionFilter implements ExceptionFilter {
     }
 
     const response = host.switchToHttp().getResponse<HttpResponseLike>()
+    response.setHeader('Cache-Control', 'no-store')
     response.setHeader('x-request-id', meta.requestId)
     response.status(status).json(body)
   }

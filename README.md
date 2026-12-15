@@ -1,8 +1,8 @@
 # 鼎裁商品设计平台 · 业务工程
 
-当前处于 T01 最小运行闭环：浏览器页面经 Vite 代理、以 `ofetch` 请求 NestJS API，API 经 Drizzle ORM
-每次真实查询本机隔离 PostgreSQL，并分别展示数据库可用与不可用两种真实状态。没有商品设计业务功能；
-商品设计能力按知识空间任务清单逐片实现。
+T01 本机运行基线已完成；T02 已接通合成文字、浏览器轮廓画布与毫米尺寸 PNG/PDF 的技术检查。
+运行状态页仍经 ofetch、NestJS、Drizzle 查询真实 PostgreSQL。尚无完整商品编辑、登录、云端保存或业务导出；
+技术样例不代表真实商品或制版软件验收，后续按知识空间任务清单逐片实现。
 
 需求、设计、技术方案与验证入口在知识空间 `../toprefs-customizer-workspace`，本仓只保留源码、
 本页运行说明与 `AGENTS.md` 回指。
@@ -16,7 +16,7 @@
 ## 快速开始
 
 ```bash
-npm install
+npm ci
 npm run db:up            # 启动 db（55432）与 db-test（55433）
 npm run dev:api          # http://127.0.0.1:3210/api/health
 npm run dev:web          # http://127.0.0.1:5183/
@@ -30,8 +30,8 @@ npm run dev:web          # http://127.0.0.1:5183/
 | 命令 | 作用 |
 | --- | --- |
 | `npm run check` | 严格类型检查（契约、API、前端、测试）、静态规则、单元测试、构建 |
-| `npm run test:integration -- <场景>` | 启动隔离测试库，运行编译后 API 的真实集成场景（当前 `app-health`） |
-| `npm run test:e2e -- <场景>` | 启动隔离测试库与两个运行实例，运行 Playwright 浏览器场景 |
+| `npm run test:integration -- <场景>` | 真实集成场景：`app-health` 启动隔离测试库；`text-output` 不用数据库，启动真实 API 与 worker |
+| `npm run test:e2e -- <场景>` | 按场景启动隔离实例并运行 Playwright（`app-health` / `text-output`），不复用已有服务 |
 | `npm run db:up` / `db:down` / `db:status` | 本机数据库启停与状态 |
 | `npm run db:generate` | 由 `apps/api/src/database/schema.ts` 生成版本化迁移 SQL（`apps/api/drizzle/migrations/`） |
 | `npm run db:migrate` / `db:migrate:test` | 对开发库 / 隔离测试库应用迁移（测试场景会自动执行） |
@@ -39,7 +39,32 @@ npm run dev:web          # http://127.0.0.1:5183/
 
 端口与连接通过环境变量覆盖：`API_PORT`（默认 3210）、`WEB_PORT`（默认 5183）、
 `DB_PORT`（55432）、`TEST_DB_PORT`（55433），以及 `DB_HOST`、`DB_NAME`、`DB_USER`、`DB_PASSWORD`。
-复制 `.env.example` 为 `.env` 后修改；`.env` 已被忽略。
+变量清单见 `.env.example`；开发运行请在终端设置，`.env` 已被忽略且普通运行命令不自动加载它。
+
+## 文字与尺寸技术检查
+
+先在业务工程根运行 `npm run build`。仅在隔离的合成数据验证中，设置环境变量 `ENABLE_TECHNICAL_CHECKS=1` 后启动 API：
+
+```powershell
+# PowerShell；仅对此终端有效，验证后移除此变量
+$env:ENABLE_TECHNICAL_CHECKS = '1'
+npm run dev:api
+# 停止后：Remove-Item Env:ENABLE_TECHNICAL_CHECKS
+```
+
+另一个终端运行 `npm run dev:web`，打开 `http://127.0.0.1:5183/technical/text-output`。
+默认不开此 API；本页不连接数据库、不上传客户素材、不提供业务下载按钮。运行脚本读取进程环境变量；
+`.env.example` 为配置变量清单，不能假定普通开发命令自动加载 `.env`。
+
+```bash
+npm run test:integration -- text-output
+# 本机已安装 Chrome 时；PowerShell 用 $env:PLAYWRIGHT_CHANNEL = 'chrome'
+PLAYWRIGHT_CHANNEL=chrome npm run test:e2e -- text-output
+```
+
+共享轮廓与文档在 `packages/design-core`，生成进程在 `apps/worker`；样例字体和 OFL 许可在 `fixtures/fonts`。
+检查通过不表示正式字体、真实商品、凹区域或制版软件已验收。权威技术契约见知识空间
+`src/content/03-技术空间/01-架构设计/04-文字与尺寸技术闭环.md`。
 
 ## 前端技术栈
 
@@ -79,11 +104,11 @@ cd apps/web && npx shadcn-vue@2.9.0 add <组件名>
 - `app-health` 浏览器场景覆盖：页面在数据库可用与不可用两种状态下的真实展示与无泄漏。
 - 本机 Playwright CDN 不可达时，可用已安装浏览器运行：`PLAYWRIGHT_CHANNEL=chrome npm run test:e2e -- app-health`；
   CI 或无本地浏览器环境需先执行 `npx playwright install chromium`。
-- 未验证项：无业务交易、登录、商品设计与文件生成能力；真实商城、商品、字体、制版工具与移动设备验收
-  按知识空间资料门槛推进。
+- `text-output` 覆盖真实 PNG/PDF 文件、默认关闭、缺字/未知版本/额外字段/超量拒绝、旋转翻转、透明度、sRGB和前后端轮廓一致；只是技术样例，不是客户导出链路。
+- 未验证项：完整登录、商品编辑、保存、ZIP、真实商城、商品、正式字体、制版工具与移动设备，按知识空间资料门槛推进。
 
 ## 数据与安全
 
 - 本机数据库仅绑定 `127.0.0.1`；开发库使用命名卷 `db-data`，测试库使用临时文件系统，场景结束即移除。
 - 应用不记录数据库口令、连接串或 SQL 原文；健康接口只返回受控字段。
-- 本仓暂未建立 Git 远端；提交、推送与部署需用户另行授权。
+- 本仓已配置项目自有 GitHub origin；提交、推送与部署仍需用户另行授权。

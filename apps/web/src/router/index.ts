@@ -11,6 +11,12 @@ export const router = createRouter({
       meta: { title: '本机运行状态' },
     },
     {
+      path: '/technical/text-output',
+      name: 'text-output',
+      component: () => import('@/views/TextOutputView.vue'),
+      meta: { title: '文字与尺寸技术检查' },
+    },
+    {
       path: '/:pathMatch(.*)*',
       name: 'not-found',
       component: () => import('@/views/NotFoundView.vue'),

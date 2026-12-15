@@ -1,0 +1,16 @@
+{
+  "family": "Noto Sans SC",
+  "file": "NotoSansSC.ttf",
+  "upstreamFile": "NotoSansSC[wght].ttf",
+  "upstreamUrl": "https://github.com/google/fonts/blob/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+  "downloadUrl": "https://cdn.jsdelivr.net/gh/google/fonts@main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf",
+  "retrievedAt": "2026-12-15",
+  "sha256": "a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da",
+  "upstreamMetadataSourceCommit": "523d033d6cb47f4a80c58a35753646f5c3608a78",
+  "license": "SIL Open Font License 1.1",
+  "licenseFile": "OFL.txt",
+  "licenseSha256": "babcfe66c8a098b2fa279bc724a3a342f8124f77ce18941fbcc1bbb39823cded",
+  "licenseNote": "The license copy has one trailing space removed; copyright and license text are unchanged.",
+  "copyright": "(c) 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.",
+  "usage": "Unmodified variable font, wght=400 only; isolated T02 technical fixture, not the approved production font library. Content is pinned by SHA-256; upstream main is not an immutable revision."
+}

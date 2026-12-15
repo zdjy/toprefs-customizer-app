@@ -1,5 +1,3 @@
-import { request } from './client'
-
 /** 与 apps/api 的 /api/health 返回的 data 字段一致；页面只展示受控字段。 */
 export type DatabaseHealthStatus = 'ok' | 'unavailable'
 export type OverallHealthStatus = 'ok' | 'degraded'
@@ -43,9 +41,4 @@ export function parseHealthReport(payload: unknown): HealthReport {
     checkedAt: payload.checkedAt,
     database: { status: database.status, latencyMs, version },
   }
-}
-
-/** 读取健康状态；网络、HTTP 与信封错误都由 request() 统一转换成 ApiRequestError。 */
-export async function fetchHealth(): Promise<HealthReport> {
-  return parseHealthReport(await request<unknown>('/health'))
 }

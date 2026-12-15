@@ -32,7 +32,7 @@ export default defineConfig({
       url: `http://127.0.0.1:${apiPort}/api/health`,
       reuseExistingServer: false,
       timeout: 60_000,
-      env: { ...sharedDatabaseEnv, API_PORT: apiPort, DB_PORT: process.env.TEST_DB_PORT ?? '55433' },
+      env: { ...sharedDatabaseEnv, ENABLE_TECHNICAL_CHECKS: '1', API_PORT: apiPort, DB_PORT: process.env.TEST_DB_PORT ?? '55433' },
     },
     {
       command: 'node apps/api/dist/main.js',

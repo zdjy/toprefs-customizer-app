@@ -9,7 +9,7 @@ import process from 'node:process'
 const ROOT = path.resolve(import.meta.dirname, '..')
 const COMPOSE_FILE = path.join(ROOT, 'infra', 'compose.yml')
 
-const SCENARIOS = new Set(['app-health'])
+const SCENARIOS = new Set(['app-health', 'text-output'])
 
 function loadDotEnv() {
   const envPath = path.join(ROOT, '.env')
@@ -104,17 +104,22 @@ if ((mode !== 'integration' && mode !== 'e2e') || !SCENARIOS.has(scenario)) {
   process.exit(2)
 }
 
-if (spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0) {
+const needsDatabase = scenario === 'app-health'
+if (needsDatabase && spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0) {
   console.error('Docker 引擎不可用；本机隔离测试库需要 Docker Desktop 正在运行。')
   process.exit(1)
 }
 
 let failure = null
 try {
-  startTestDatabase()
-  // 迁移在构建与测试之前完成，保证隔离测试库结构来自版本化迁移文件。
-  run('node', ['tools/drizzle.mjs', 'migrate', '--test'])
+  if (needsDatabase) {
+    startTestDatabase()
+    // 数据库场景先应用版本化迁移；纯文字文件生成不连接或修改业务库。
+    run('node', ['tools/drizzle.mjs', 'migrate', '--test'])
+  }
+  build('design-core')
   build('contracts')
+  build('worker')
   build('api')
   if (mode === 'integration') {
     run('npx', ['--no-install', 'vitest', 'run', '--root', 'apps/api', `test/integration/${scenario}.integration.test.ts`])
@@ -126,7 +131,7 @@ try {
   failure = error
 } finally {
   try {
-    stopTestDatabase()
+    if (needsDatabase) stopTestDatabase()
   } catch (error) {
     console.error(`测试库清理失败：${error instanceof Error ? error.message : String(error)}`)
     failure ??= error

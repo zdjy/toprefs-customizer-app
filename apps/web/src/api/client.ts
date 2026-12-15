@@ -20,6 +20,7 @@ const httpClient = ofetch.create({
   baseURL: '/api',
   timeout: 15_000,
   retry: 0,
+  cache: 'no-store',
   // 非 2xx 不直接抛出：request() 需要读取统一信封或网关错误体后再归类。
   ignoreResponseError: true,
 })
@@ -38,6 +39,46 @@ function readErrorPayload(payload: unknown): { code: ApiErrorCode | null; messag
   const message = typeof shaped.error?.message === 'string' ? shaped.error.message : null
   const requestId = typeof shaped.meta?.requestId === 'string' ? shaped.meta.requestId : null
   return { code, message, requestId }
+}
+
+function httpError(status: number, requestId: string | null, body: unknown): ApiRequestError {
+  const payload = readErrorPayload(body)
+  if (payload.code !== null && payload.message !== null) {
+    return new ApiRequestError(payload.code, payload.message, status, requestId ?? payload.requestId)
+  }
+  // 代理或网关返回的非信封错误不透传原文。
+  return new ApiRequestError(
+    status >= 500 ? 'network_error' : 'invalid_request',
+    status >= 500 ? '无法连接运行服务，请确认服务已启动' : '请求未被服务接受，请稍后重试',
+    status,
+    requestId,
+  )
+}
+
+/** 二进制端点不解信封，但与 JSON 请求复用超时、禁缓存和安全错误。 */
+export async function requestBinary(path: string): Promise<ArrayBuffer> {
+  let response: FetchResponse<ArrayBuffer>
+  try {
+    response = await httpClient.raw(path, { responseType: 'arrayBuffer' })
+  } catch (error: unknown) {
+    const failure = error as FetchError
+    throw new ApiRequestError('network_error', '无法连接运行服务，请确认服务已启动', failure.response?.status ?? null, null)
+  }
+  const requestId = response.headers.get('x-request-id')
+  if (response.status >= 400) {
+    let payload: unknown
+    try {
+      payload = JSON.parse(new TextDecoder().decode(response._data)) as unknown
+    } catch {
+      // 非 JSON 错误体交给统一安全回退，不展示网关或二进制原文。
+      payload = null
+    }
+    throw httpError(response.status, requestId, payload)
+  }
+  if (!(response._data instanceof ArrayBuffer) || response._data.byteLength === 0) {
+    throw new ApiRequestError('internal_error', '接口返回结构不符合预期', response.status, requestId)
+  }
+  return response._data
 }
 
 /**
@@ -60,17 +101,7 @@ export async function request<T>(path: string, options: FetchOptions<'json'> = {
 
   const requestId = response.headers.get('x-request-id')
   if (response.status >= 400) {
-    const payload = readErrorPayload(response._data)
-    if (payload.code !== null && payload.message !== null) {
-      throw new ApiRequestError(payload.code, payload.message, response.status, requestId ?? payload.requestId)
-    }
-    // 代理或网关在服务不可用时返回的非信封错误，按连接失败处理而不是“结构异常”。
-    throw new ApiRequestError(
-      response.status >= 500 ? 'network_error' : 'invalid_request',
-      response.status >= 500 ? '无法连接运行服务，请确认服务已启动' : '请求未被服务接受，请稍后重试',
-      response.status,
-      requestId,
-    )
+    throw httpError(response.status, requestId, response._data)
   }
 
   const body = response._data

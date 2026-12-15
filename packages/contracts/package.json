@@ -15,5 +15,8 @@
   },
   "devDependencies": {
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@toprefs-customizer/design-core": "0.1.0"
   }
 }
