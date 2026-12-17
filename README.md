@@ -17,13 +17,20 @@ T01 本机运行基线已完成；T02 已接通合成文字、浏览器轮廓画
 
 ```bash
 npm ci
-npm run db:up            # 启动 db（55432）与 db-test（55433）
-npm run dev:api          # http://127.0.0.1:3210/api/health
-npm run dev:web          # http://127.0.0.1:5183/
+npm run dev
 ```
 
-页面展示平台状态、数据库可用性、数据库版本、往返耗时与检查时间；“重新检查”会重新请求 API，
-不缓存上次结果。数据库不可用时页面显示降级状态与处理提示，不展示连接目标或原始错误。
+在业务根目录执行。已装依赖且本机 Docker 引擎可用时，新 PowerShell 只需 `npm run dev`。等待“就绪”后打开终端给出的商品页（默认 http://127.0.0.1:5183/products），API 默认端口 3210。`dev:mock` 是兼容入口。模拟登录只使用本机虚构账号，支持保存与重新打开设计。
+
+命令只启动持久开发库，构建模块，应用已登记的待执行迁移；商品库和私有目录全空时才导入 16 款。已有目录不重新发布。若目录不完整、数据库连接失败或端口不符，请先核对卷、端口与文件目录，不要清库。已有 Vite 实例时复用它，或在原窗口按 Ctrl+C 后重启。Ctrl+C 停止本次应用，保留开发库；需要停库时用 `npm run db:down -- db`。
+
+## 配置与隔离
+
+业务根目录配置从低到高：内置默认值 → 可选 `.env` → `.env.development`、`.env.test` 或 `.env.production` 之一 → 仅开发的可选 `.env.local` → 进程变量。模式由命令决定，`.env.example` 只作文档。个人覆盖不入库。生产构建拒绝模拟、练习目录和技术检查；本机命令拒绝非回环目标和 `DATABASE_URL`。
+
+独立运行时为每套环境指定不同的 `COMPOSE_PROJECT_NAME`（以 `toprefs-customizer-` 开头）、端口和 `PRODUCT_STORAGE_DIR`（本仓 `.local-preview` 下的独立目录）。测试使用 `customizer_test`、临时文件和独立测试端口，已有测试容器时停止。测试前无需 `db:up`。`dev:api` / `dev:web` 可分开排障，不代办迁移和导入。
+
+- 在入口目录运行 `npm run test:integration -- mall-mode` 或 `npm run test:e2e -- mall-mode`。其余场景见知识空间的测试说明和 harness/tasks/mall-mock/task.md。工作树共享 node_modules 时，安装前先核对链接并隔离依赖。
 
 ## 命令
 
@@ -35,11 +42,12 @@ npm run dev:web          # http://127.0.0.1:5183/
 | `npm run db:up` / `db:down` / `db:status` | 本机数据库启停与状态 |
 | `npm run db:generate` | 由 `apps/api/src/database/schema.ts` 生成版本化迁移 SQL（`apps/api/drizzle/migrations/`） |
 | `npm run db:migrate` / `db:migrate:test` | 对开发库 / 隔离测试库应用迁移（测试场景会自动执行） |
-| `npm run dev:api` / `dev:web` | 本机开发运行 |
+| `npm run dev` / `dev:mock` | 同一终端并行启动 API 与 Web，任一端退出即一起停止；默认启用本机模拟账号及数据库商品目录 |
+| `npm run dev:api` / `dev:web` | 分开运行 API / 前端（各占一个终端） |
 
 端口与连接通过环境变量覆盖：`API_PORT`（默认 3210）、`WEB_PORT`（默认 5183）、
 `DB_PORT`（55432）、`TEST_DB_PORT`（55433），以及 `DB_HOST`、`DB_NAME`、`DB_USER`、`DB_PASSWORD`。
-变量清单见 `.env.example`；开发运行请在终端设置，`.env` 已被忽略且普通运行命令不自动加载它。
+字段清单见 `.env.example`。
 
 ## 文字与尺寸技术检查
 
@@ -54,7 +62,7 @@ npm run dev:api
 
 另一个终端运行 `npm run dev:web`，打开 `http://127.0.0.1:5183/technical/text-output`。
 默认不开此 API；本页不连接数据库、不上传客户素材、不提供业务下载按钮。运行脚本读取进程环境变量；
-`.env.example` 为配置变量清单，不能假定普通开发命令自动加载 `.env`。
+本机覆盖仅供开发命令使用。
 
 ```bash
 npm run test:integration -- text-output
@@ -92,8 +100,8 @@ cd apps/web && npx shadcn-vue@2.9.0 add <组件名>
 - 请求层：前端 `apps/web/src/api/client.ts` 用 `ofetch` 封装，统一解包 `data`、把传输/网关/业务失败
   收敛为 `ApiRequestError`，页面只处理这一种错误类型。
 - 数据访问：`drizzle-orm` 0.45.4 + `pg` 8.23.1（node-postgres 连接池），表定义在
-  `apps/api/src/database/schema.ts`，迁移由 `drizzle-kit` 0.31.11 生成并应用；当前 schema 尚无业务表，
-  首张表随第一个业务切片落地，迁移目录已接通并纳入测试前置步骤。
+  `apps/api/src/database/schema.ts`，迁移由 `drizzle-kit` 0.31.11 生成并应用；当前已登记控制检查、商品与设计迁移，
+  场景测试会自动应用迁移。
 - 服务端：`ApiEnvelopeInterceptor` 生成成功信封，`ApiExceptionFilter` 生成失败信封；错误消息为安全
   提示，不转发框架、SQL 或连接原文。
 

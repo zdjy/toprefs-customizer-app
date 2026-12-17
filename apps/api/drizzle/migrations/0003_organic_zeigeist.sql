@@ -1,0 +1,1 @@
+ALTER TABLE "editing_contexts" ALTER COLUMN "variant" DROP NOT NULL;

@@ -1,4 +1,7 @@
 import { create } from 'fontkit'
+export * from './geometry'
+export * from './editor'
+export * from './image-policy'
 
 export const SAMPLE_FONT = {
   id: 'noto-sans-sc-400-technical',
@@ -99,6 +102,39 @@ function identifier(value: unknown): string {
 }
 
 /** 技术检查预算：最多 200mm 正方形、20 层、每层 100 码点；不是商品尺寸上限。 */
+export function parseTextLayer(inputLayer: unknown, schemaVersion: 1 | 2): TextLayer {
+  // Only the editor validates the transformed glyphs against a region after parsing.
+  const minPosition = schemaVersion === 2 ? -200 : 0
+  const layer = record(inputLayer)
+  fields(layer, [
+    'id', 'text', 'fontId', 'fontSizeMm', 'xMm', 'yMm',
+    'rotationDeg', 'flipX', 'flipY', 'opacity', 'color',
+  ])
+  if (
+    typeof layer.text !== 'string' ||
+    countCharacters(layer.text) > 100 ||
+    !layer.text.trim() ||
+    layer.fontId !== SAMPLE_FONT.id ||
+    typeof layer.color !== 'string' ||
+    !/^#[0-9a-f]{6}$/i.test(layer.color)
+  ) {
+    throw new DesignInputError('invalid_document')
+  }
+  return {
+    id: identifier(layer.id),
+    text: normalizeText(layer.text),
+    fontId: SAMPLE_FONT.id,
+    fontSizeMm: number(layer.fontSizeMm, 0.5, 40),
+    xMm: number(layer.xMm, minPosition, 200),
+    yMm: number(layer.yMm, minPosition, 200),
+    rotationDeg: number(layer.rotationDeg, -180, 180),
+    flipX: boolean(layer.flipX),
+    flipY: boolean(layer.flipY),
+    opacity: number(layer.opacity, 0, 1),
+    color: layer.color,
+  }
+}
+
 export function parseDesignDocument(input: unknown): DesignDocument {
   const document = record(input)
   fields(document, ['schemaVersion', 'widthMm', 'heightMm', 'layers'])
@@ -111,36 +147,7 @@ export function parseDesignDocument(input: unknown): DesignDocument {
     throw new DesignInputError('invalid_document')
   }
 
-  const layers = document.layers.map((inputLayer: unknown): TextLayer => {
-    const layer = record(inputLayer)
-    fields(layer, [
-      'id', 'text', 'fontId', 'fontSizeMm', 'xMm', 'yMm',
-      'rotationDeg', 'flipX', 'flipY', 'opacity', 'color',
-    ])
-    if (
-      typeof layer.text !== 'string' ||
-      countCharacters(layer.text) > 100 ||
-      !layer.text.trim() ||
-      layer.fontId !== SAMPLE_FONT.id ||
-      typeof layer.color !== 'string' ||
-      !/^#[0-9a-f]{6}$/i.test(layer.color)
-    ) {
-      throw new DesignInputError('invalid_document')
-    }
-    return {
-      id: identifier(layer.id),
-      text: normalizeText(layer.text),
-      fontId: SAMPLE_FONT.id,
-      fontSizeMm: number(layer.fontSizeMm, 0.5, 40),
-      xMm: number(layer.xMm, 0, 200),
-      yMm: number(layer.yMm, 0, 200),
-      rotationDeg: number(layer.rotationDeg, -180, 180),
-      flipX: boolean(layer.flipX),
-      flipY: boolean(layer.flipY),
-      opacity: number(layer.opacity, 0, 1),
-      color: layer.color,
-    }
-  })
+  const layers = document.layers.map(inputLayer => parseTextLayer(inputLayer, 1))
   if (new Set(layers.map(layer => layer.id)).size !== layers.length) {
     throw new DesignInputError('invalid_document')
   }
@@ -184,11 +191,25 @@ export function multiply(a: Matrix, b: Matrix): Matrix {
   ]
 }
 
-export function layoutDocument(document: DesignDocument, bytes: Uint8Array): OutlineLayout {
-  const font = create(bytes).getVariation({ wght: 400 })
-  const glyphs: OutlineGlyph[] = []
+export interface TextOutline {
+  glyphs: OutlineGlyph[]
+  curves: { x: number; y: number }[][]
+  widthMm: number
+  heightMm: number
+}
 
-  for (const layer of document.layers) {
+const fontCache = new WeakMap<Uint8Array, ReturnType<typeof create>>()
+
+/** Shared shaping, without a region policy. Callers must validate the complete resulting geometry. */
+export function layoutTextLayer(layer: TextLayer, bytes: Uint8Array): TextOutline {
+  let font = fontCache.get(bytes)
+  if (!font) {
+    font = create(bytes).getVariation({ wght: 400 })
+    fontCache.set(bytes, font)
+  }
+  const glyphs: OutlineGlyph[] = []
+  const curves: TextOutline['curves'] = []
+  {
     // T02 只验证此字体覆盖的横排中英文数字；拒绝双向/竖排/彩色字形等未经验证的特性。
     if (/[^\p{Script=Han}\p{Script=Latin}\p{Number}\p{Punctuation}\p{Mark} \n]/u.test(layer.text)) {
       throw new DesignInputError('unsupported_text')
@@ -200,7 +221,7 @@ export function layoutDocument(document: DesignDocument, bytes: Uint8Array): Out
     }
 
     const scale = layer.fontSizeMm / font.unitsPerEm
-    const positioned: { path: string; x: number; y: number }[] = []
+    const positioned: { path: string; commands: import('fontkit').PathCommand[]; x: number; y: number }[] = []
     let minX = Infinity
     let minY = Infinity
     let maxX = -Infinity
@@ -224,7 +245,7 @@ export function layoutDocument(document: DesignDocument, bytes: Uint8Array): Out
           maxX = Math.max(maxX, x + glyph.bbox.maxX)
           minY = Math.min(minY, y - glyph.bbox.maxY)
           maxY = Math.max(maxY, y - glyph.bbox.minY)
-          positioned.push({ path: outline, x, y })
+          positioned.push({ path: outline, commands: glyph.path.commands, x, y })
         }
         penX += position.xAdvance
         penY += position.yAdvance
@@ -242,33 +263,56 @@ export function layoutDocument(document: DesignDocument, bytes: Uint8Array): Out
     const rotation: Matrix = [cos, sin, -sin, cos, layer.xMm + width / 2, layer.yMm + height / 2]
     const transform = multiply(rotation, [layer.flipX ? -1 : 1, 0, 0, layer.flipY ? -1 : 1, 0, 0])
 
-    // T02 矩形样例使用可见轮廓包围盒的四个角，T03 再扩展实际区域几何规则。
-    const corners = [
-      [-width / 2, -height / 2], [width / 2, -height / 2],
-      [width / 2, height / 2], [-width / 2, height / 2],
-    ]
-    for (const [x, y] of corners) {
-      const px = transform[0] * x + transform[2] * y + transform[4]
-      const py = transform[1] * x + transform[3] * y + transform[5]
-      if (px < 0 || py < 0 || px > document.widthMm || py > document.heightMm) {
-        throw new DesignInputError('outside_region')
-      }
-    }
     for (const glyph of positioned) {
       const glyphTransform: Matrix = [
         scale, 0, 0, -scale,
         (glyph.x - minX) * scale - width / 2,
         (glyph.y - minY) * scale - height / 2,
       ]
-      glyphs.push({
-        path: glyph.path,
-        matrix: multiply(transform, glyphTransform),
-        color: layer.color,
-        opacity: layer.opacity,
-      })
+      const matrix = multiply(transform, glyphTransform)
+      glyphs.push({ path: glyph.path, matrix, color: layer.color, opacity: layer.opacity })
+      let cursor = { x: 0, y: 0 }
+      let start = cursor
+      for (const command of glyph.commands) {
+        const points: { x: number; y: number }[] = []
+        for (let index = 0; index < command.args.length; index += 2) {
+          const x = command.args[index]
+          const y = command.args[index + 1]
+          points.push({ x: matrix[0] * x + matrix[2] * y + matrix[4], y: matrix[1] * x + matrix[3] * y + matrix[5] })
+        }
+        if (command.command === 'moveTo') {
+          cursor = points[0]
+          start = cursor
+        } else if (command.command === 'closePath') {
+          curves.push([cursor, start])
+          cursor = start
+        } else {
+          curves.push([cursor, ...points])
+          cursor = points[points.length - 1]
+        }
+      }
     }
+    return { glyphs, curves, widthMm: width, heightMm: height }
   }
+}
 
+export function layoutDocument(document: DesignDocument, bytes: Uint8Array): OutlineLayout {
+  const glyphs: OutlineGlyph[] = []
+  for (const layer of document.layers) {
+    const outline = layoutTextLayer(layer, bytes)
+    // The technical rectangular document retains its existing conservative visible bounding-box policy.
+    const angle = layer.rotationDeg * Math.PI / 180
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    for (const x of [-outline.widthMm / 2, outline.widthMm / 2]) {
+      for (const y of [-outline.heightMm / 2, outline.heightMm / 2]) {
+        const px = layer.xMm + outline.widthMm / 2 + cos * x - sin * y
+        const py = layer.yMm + outline.heightMm / 2 + sin * x + cos * y
+        if (px < 0 || py < 0 || px > document.widthMm || py > document.heightMm) throw new DesignInputError('outside_region')
+      }
+    }
+    glyphs.push(...outline.glyphs)
+  }
   return {
     glyphs,
     characterCount: document.layers.reduce((count, layer) => count + countCharacters(layer.text), 0),

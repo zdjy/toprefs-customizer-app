@@ -1,8 +1,8 @@
 <script setup lang="ts">
+import { BusyButton, LoadingBlock } from '@/components/ui/feedback'
 import { onMounted } from 'vue'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { useHealthStore } from '@/stores/health'
 
@@ -29,7 +29,7 @@ onMounted(() => {
 
     <Card data-testid="status-panel">
       <CardHeader>
-        <CardTitle class="flex items-center gap-2">
+        <CardTitle class="flex items-center gap-2" role="status" aria-atomic="true">
           平台状态
           <Badge
             v-if="health.state === 'ready' && health.report"
@@ -42,20 +42,21 @@ onMounted(() => {
           <Badge v-else-if="health.state === 'loading'" variant="outline" data-testid="overall-status">检查中</Badge>
           <Badge v-else variant="destructive" data-testid="overall-status">{{ health.failureTitle }}</Badge>
         </CardTitle>
-        <CardDescription>逐项展示本次请求真实返回的数据库状态，不使用缓存结果。</CardDescription>
+        <CardDescription>逐项展示本次请求真实返回的数据库状态，复查期间保留上次报告。</CardDescription>
       </CardHeader>
 
       <CardContent class="flex flex-col gap-4">
         <p v-if="health.state === 'loading'" class="text-sm text-muted-foreground" data-testid="state-loading">
-          正在读取运行状态…
+          {{ health.report ? '正在更新，以下为上次报告…' : '正在读取运行状态…' }}
         </p>
 
-        <Alert v-else-if="health.state === 'unreachable'" variant="destructive" data-testid="state-unreachable">
+        <Alert v-else-if="health.state === 'unreachable'" role="group" variant="destructive" data-testid="state-unreachable">
           <AlertTitle>{{ health.failureTitle }}</AlertTitle>
           <AlertDescription>{{ health.failureDetail }}</AlertDescription>
         </Alert>
 
-        <dl v-else-if="health.report" class="flex flex-col divide-y divide-border text-sm">
+        <LoadingBlock :busy="health.refreshing && !health.report" :rows="4" />
+        <dl v-if="health.report" class="flex flex-col divide-y divide-border text-sm">
           <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-3">
             <dt class="w-24 shrink-0 text-muted-foreground">数据库</dt>
             <dd class="font-medium" data-testid="database-status" :data-status="health.report.database.status">
@@ -80,7 +81,7 @@ onMounted(() => {
           </div>
         </dl>
 
-        <Alert v-if="health.state === 'ready' && health.report?.database.status === 'unavailable'" data-testid="database-hint">
+        <Alert v-if="health.state === 'ready' && health.report?.database.status === 'unavailable'" role="group" data-testid="database-hint">
           <AlertTitle>数据库连接不可用</AlertTitle>
           <AlertDescription>
             请确认本机隔离数据库已启动（<code class="rounded bg-muted px-1 py-0.5 font-mono text-xs">npm run db:up</code>），页面不展示底层连接细节。
@@ -88,9 +89,7 @@ onMounted(() => {
         </Alert>
 
         <div>
-          <Button type="button" :disabled="health.refreshing" @click="health.load()" data-testid="refresh">
-            {{ health.refreshing ? '检查中…' : '重新检查' }}
-          </Button>
+          <BusyButton type="button" :busy="health.refreshing" pending="检查中…" data-testid="refresh" @click="health.load()">重新检查</BusyButton>
         </div>
       </CardContent>
     </Card>

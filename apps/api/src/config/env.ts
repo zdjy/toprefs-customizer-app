@@ -7,6 +7,8 @@ export interface DatabaseSettings {
 }
 
 export interface ApiSettings {
+  catalogDir?: string
+  controlCheckDir?: string
   port: number
   database: DatabaseSettings
   /** node-postgres 连接串；迁移工具与运行服务共用同一份推导逻辑。 */
@@ -62,5 +64,9 @@ export function loadApiSettings(env: NodeJS.ProcessEnv = process.env): ApiSettin
       password: password ? password : LOCAL_DATABASE_PASSWORD,
     },
     databaseUrl: buildDatabaseUrl(env),
+    ...(env.ENABLE_PRODUCT_CATALOG === '1' ? { catalogDir: readText(env.PRODUCT_STORAGE_DIR, '.local-preview/product-data') } : {}),
+    ...(env.NODE_ENV === 'test' && env.ENABLE_TECHNICAL_CHECKS === '1' &&
+      env.DB_NAME === 'customizer_test' && (env.DB_HOST ?? '127.0.0.1') === '127.0.0.1' &&
+      env.CONTROL_CHECK_DIR?.trim() ? { controlCheckDir: env.CONTROL_CHECK_DIR } : {}),
   }
 }

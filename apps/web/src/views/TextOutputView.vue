@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { BusyButton, LoadingBlock } from '@/components/ui/feedback'
+import { onMounted, ref, watch } from 'vue'
 import { countCharacters, layoutDocument, parseDesignDocument, sampleDocument, type OutlineLayout } from '@toprefs-customizer/design-core'
 import { fetchSampleFont, generateTextOutput } from '@/api/text-output'
 import { Button } from '@/components/ui/button'
@@ -47,7 +48,9 @@ function preview(): void {
   }
 }
 async function verify(): Promise<void> {
+  if (busy.value || !font) return
   busy.value = true
+  summary.value = '正在核对当前输入…'
   error.value = ''
   try {
     const snapshot = document()
@@ -58,19 +61,30 @@ async function verify(): Promise<void> {
     draw(local)
     summary.value = `前后端轮廓一致 · PNG ${local.widthPx} × ${local.heightPx} px · PDF 80 × 50 mm · 两份文件已生成`
   } catch (cause: unknown) {
+    summary.value = '本次核对未完成，画布保留上次结果。'
     error.value = cause instanceof Error ? cause.message : '生成失败，请手动重试'
   } finally {
     busy.value = false
   }
 }
-onMounted(async () => {
+watch([text, rotation, flipX, flipY, opacity], () => {
+  if (font) summary.value = '输入已更改，请更新画布或重新核对文件。'
+})
+const loading = ref(true)
+async function loadFont() {
+  error.value = ''
+  loading.value = true
   try {
     font = await fetchSampleFont()
     preview()
   } catch (cause: unknown) {
     error.value = cause instanceof Error ? cause.message : '字体加载失败'
+    summary.value = '请重试加载字体。'
+  } finally {
+    loading.value = false
   }
-})
+}
+onMounted(loadFont)
 </script>
 
 <template>
@@ -92,13 +106,15 @@ onMounted(async () => {
         <label class="flex items-center gap-2">透明度 <input v-model.number="opacity" aria-label="透明度" type="number" min="0" max="1" step="0.1" class="w-20 rounded-md border border-input px-2 py-1" /></label>
       </fieldset>
       <div class="flex flex-wrap gap-3">
-        <Button type="submit" variant="outline" :disabled="busy">更新画布</Button>
-        <Button type="button" :disabled="busy" @click="verify">{{ busy ? '正在生成文件…' : '核对 PNG 与 PDF' }}</Button>
+        <Button type="submit" variant="outline" :disabled="busy || loading || !font">更新画布</Button>
+        <BusyButton type="button" :busy="busy" :disabled="loading || !font" pending="正在生成文件…" @click="verify">核对 PNG 与 PDF</BusyButton>
+        <Button v-if="!loading && !font" variant="outline" type="button" @click="loadFont">重试加载字体</Button>
       </div>
     </form>
     <p v-if="error" role="alert" class="text-sm text-destructive">{{ error }}</p>
     <figure class="flex flex-col gap-3">
-      <canvas ref="canvas" width="800" height="500" aria-label="80乘50毫米样例轮廓画布" class="h-auto w-full rounded-md border border-border bg-white" />
+      <LoadingBlock :busy="loading"><div class="aspect-[8/5] rounded-md bg-muted" /></LoadingBlock>
+      <canvas v-show="!loading" ref="canvas" width="800" height="500" aria-label="80乘50毫米样例轮廓画布" class="h-auto w-full rounded-md border border-border bg-white" />
       <figcaption role="status" data-testid="text-output-status" class="text-sm text-muted-foreground">{{ summary }}</figcaption>
     </figure>
     <p class="text-xs leading-relaxed text-muted-foreground">文件由隔离进程生成并核对，页面不提供游客业务下载。此样例不表示正式字体、商品尺寸或制版软件已经验收。</p>

@@ -1,0 +1,7 @@
+[
+  {"id":"a","login":"demo-a","name":"练习客户 A","membership":{"label":"练习会员","active":true,"expiresOn":null},"state":"normal"},
+  {"id":"b","login":"demo-b","name":"练习客户 B","state":"normal"},
+  {"id":"s","login":"demo-short","name":"短时客户","membership":{"label":"体验会员","active":false,"expiresOn":"2025-01-01"},"state":"short"},
+  {"id":"d","login":"demo-disabled","name":"停用客户","state":"disabled"},
+  {"id":"t","login":"demo-timeout","name":"超时客户","state":"timeout"}
+]

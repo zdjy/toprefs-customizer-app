@@ -4,7 +4,7 @@ name: toprefs-customizer-local
 services:
   db:
     image: postgres:18-alpine
-    container_name: toprefs-customizer-db
+    container_name: ${LOCAL_CONTAINER_PREFIX:-toprefs-customizer}-db
     environment:
       POSTGRES_DB: ${DB_NAME:-customizer}
       POSTGRES_USER: ${DB_USER:-customizer}
@@ -21,7 +21,7 @@ services:
 
   db-test:
     image: postgres:18-alpine
-    container_name: toprefs-customizer-test-db
+    container_name: ${LOCAL_CONTAINER_PREFIX:-toprefs-customizer}-test-db
     environment:
       POSTGRES_DB: ${TEST_DB_NAME:-customizer_test}
       POSTGRES_USER: ${DB_USER:-customizer}

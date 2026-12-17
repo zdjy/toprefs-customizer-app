@@ -16,13 +16,18 @@ export const useHealthStore = defineStore('health', () => {
   const failureDetail = ref('')
   const refreshing = computed(() => state.value === 'loading')
 
+  let generation = 0
   async function load(): Promise<void> {
+    const current = ++generation
     state.value = 'loading'
     try {
-      report.value = await fetchHealth()
+      const result = await fetchHealth()
+      if (current !== generation) return
+      report.value = result
       failureDetail.value = ''
       state.value = 'ready'
     } catch (error) {
+      if (current !== generation) return
       report.value = null
       failureTitle.value =
         error instanceof ApiRequestError && error.code === 'network_error' ? '无法连接运行服务' : '读取运行状态失败'

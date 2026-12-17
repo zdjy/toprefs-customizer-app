@@ -7,9 +7,10 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
   <Card data-testid="not-found">
     <CardHeader>
       <CardTitle>页面不存在</CardTitle>
-      <CardDescription>当前原型只有运行状态页，其他路径尚未实现。</CardDescription>
+      <CardDescription>链接可能已失效，您可以返回选品页继续设计。</CardDescription>
     </CardHeader>
-    <CardContent>
+    <CardContent class="flex flex-wrap gap-3">
+      <Button as="a" href="/products">返回选品</Button>
       <Button as="a" href="/" variant="outline">返回运行状态</Button>
     </CardContent>
   </Card>

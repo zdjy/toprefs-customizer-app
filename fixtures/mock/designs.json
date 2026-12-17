@@ -1,0 +1,51 @@
+{
+  "limits": {
+    "maxDesignsPerAccount": 100,
+    "maxLayersPerRegion": 20,
+    "maxCharactersPerLayer": 100,
+    "trashRetentionDays": 30
+  },
+  "designs": [
+    {
+      "designId": "synthetic-design-1",
+      "name": "合成设计 A",
+      "productVersionId": "synthetic-plane-v1",
+      "revision": 2,
+      "saveState": "saved",
+      "updatedAt": "2026-12-15T08:00:00.000Z"
+    },
+    {
+      "designId": "synthetic-design-2",
+      "name": "合成设计 A-副本",
+      "productVersionId": "synthetic-plane-v1",
+      "revision": 1,
+      "saveState": "unsaved",
+      "updatedAt": "2026-12-15T09:30:00.000Z"
+    }
+  ],
+  "trash": [
+    {
+      "designId": "synthetic-design-3",
+      "name": "已删除的合成设计",
+      "deletedBy": "customer",
+      "deletedAt": "2026-12-01T00:00:00.000Z",
+      "expiresAt": "2026-12-31T00:00:00.000Z"
+    }
+  ],
+  "saveResults": {
+    "succeeded": {
+      "designId": "synthetic-design-1",
+      "revision": 3,
+      "saveState": "saved",
+      "savedAt": "2026-12-15T10:00:00.000Z"
+    },
+    "conflict": {
+      "code": "conflict",
+      "message": "设计已在其他设备更新，请另存副本或放弃本地修改后加载"
+    },
+    "quotaExceeded": {
+      "code": "conflict",
+      "message": "未删除设计已达 100 份上限，请先删除其他设计后再保存"
+    }
+  }
+}

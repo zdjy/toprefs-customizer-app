@@ -1,0 +1,19 @@
+{
+  "states": {
+    "authenticated": {
+      "status": "authenticated",
+      "account": {
+        "accountId": "synthetic-account-a",
+        "displayName": "合成账号 A"
+      }
+    },
+    "expired": {
+      "status": "expired",
+      "account": null
+    },
+    "cancelled": {
+      "status": "cancelled",
+      "account": null
+    }
+  }
+}

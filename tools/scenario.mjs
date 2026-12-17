@@ -2,60 +2,17 @@
 // 场景运行器：把隔离测试库、构建与测试命令串成可重复的一条命令。
 // 用法：npm run test:integration -- app-health / npm run test:e2e -- app-health
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { mkdtempSync, rmSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 
-const ROOT = path.resolve(import.meta.dirname, '..')
-const COMPOSE_FILE = path.join(ROOT, 'infra', 'compose.yml')
+import { load, ROOT } from './environment.cjs'
+import { database } from './compose.mjs'
 
-const SCENARIOS = new Set(['app-health', 'text-output'])
-
-function loadDotEnv() {
-  const envPath = path.join(ROOT, '.env')
-  if (!existsSync(envPath)) {
-    return
-  }
-  for (const line of readFileSync(envPath, 'utf8').split(/\r?\n/)) {
-    const trimmed = line.trim()
-    if (!trimmed || trimmed.startsWith('#')) {
-      continue
-    }
-    const separator = trimmed.indexOf('=')
-    if (separator <= 0) {
-      continue
-    }
-    const key = trimmed.slice(0, separator).trim()
-    const value = trimmed.slice(separator + 1).trim()
-    if (process.env[key] === undefined) {
-      process.env[key] = value
-    }
-  }
-}
-
-function readNumber(key, fallback) {
-  const raw = process.env[key]
-  const value = raw === undefined || raw === '' ? fallback : Number(raw)
-  if (!Number.isInteger(value) || value < 1 || value > 65535) {
-    throw new Error(`${key} 必须是 1-65535 之间的整数端口`)
-  }
-  return value
-}
-
-function withDefaults() {
-  process.env.API_PORT ??= '3210'
-  process.env.WEB_PORT ??= '5183'
-  process.env.API_DEGRADED_PORT ??= '3211'
-  process.env.WEB_DEGRADED_PORT ??= '5184'
-  process.env.TEST_DB_PORT ??= '55433'
-  process.env.TEST_DB_NAME ??= 'customizer_test'
-  process.env.DB_HOST ??= '127.0.0.1'
-  process.env.DB_USER ??= 'customizer'
-  process.env.DB_PASSWORD ??= 'customizer_local_dev'
-  for (const key of ['API_PORT', 'WEB_PORT', 'API_DEGRADED_PORT', 'WEB_DEGRADED_PORT', 'TEST_DB_PORT']) {
-    readNumber(key, Number(process.env[key]))
-  }
-}
+const mallScenarios = ["mall-mode","mall-session","mall-session-errors","mall-catalog","mall-variants","mall-product-errors"]
+const catalogScenarios = ['design-management','d10-session','product-catalog','product-context','design-save','design-reopen','design-tmart','effect-export']
+const SCENARIOS = new Set([...catalogScenarios, ...mallScenarios, 'app-health', 'text-output', 'editor-policy', 'editor-guest', 'control-records', 'operation-status', 'session-isolation', 'mall-login'])
 
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
@@ -73,18 +30,6 @@ function run(command, args, options = {}) {
   }
 }
 
-function compose(args) {
-  run('docker', ['compose', '-f', COMPOSE_FILE, ...args])
-}
-
-function startTestDatabase() {
-  compose(['up', '-d', '--wait', 'db-test'])
-}
-
-function stopTestDatabase() {
-  compose(['rm', '-sf', 'db-test'])
-}
-
 function build(target) {
   run('npm', ['run', 'build', '--workspace', `@toprefs-customizer/${target}`])
 }
@@ -94,8 +39,8 @@ function usage() {
   console.error(`可用场景：${[...SCENARIOS].join('、')}`)
 }
 
-loadDotEnv()
-withDefaults()
+const env = load('test')
+Object.assign(process.env, env)
 
 const [mode, scenario = 'app-health'] = process.argv.slice(2)
 
@@ -104,16 +49,25 @@ if ((mode !== 'integration' && mode !== 'e2e') || !SCENARIOS.has(scenario)) {
   process.exit(2)
 }
 
-const needsDatabase = scenario === 'app-health'
-if (needsDatabase && spawnSync('docker', ['info'], { stdio: 'ignore' }).status !== 0) {
-  console.error('Docker 引擎不可用；本机隔离测试库需要 Docker Desktop 正在运行。')
-  process.exit(1)
-}
-
+const catalog = catalogScenarios.includes(scenario)
+process.env.ENABLE_PRODUCT_CATALOG = catalog ? '1' : '0'
+process.env.ENABLE_MALL_MOCK = (mallScenarios.includes(scenario) || scenario.startsWith('design-') || scenario === 'd10-session' || scenario === 'effect-export') ? '1' : '0'
+const isControl = scenario === 'control-records' || scenario === 'operation-status'
+const needsDatabase = scenario === 'app-health' || isControl || catalog || mallScenarios.includes(scenario)
 let failure = null
+let started = false
+let db
+let controlDir
 try {
   if (needsDatabase) {
-    startTestDatabase()
+    db = database(env)
+    if (db.exists()) throw new Error('测试库已存在，请换独立项目名和端口或先确认原库归属')
+    db.up()
+    started = true
+    if (scenario === 'operation-status') {
+      controlDir = mkdtempSync(path.join(tmpdir(), 'control-e2e-'))
+      process.env.CONTROL_CHECK_DIR = controlDir
+    }
     // 数据库场景先应用版本化迁移；纯文字文件生成不连接或修改业务库。
     run('node', ['tools/drizzle.mjs', 'migrate', '--test'])
   }
@@ -121,17 +75,31 @@ try {
   build('contracts')
   build('worker')
   build('api')
+  if (catalog) {
+    controlDir = mkdtempSync(path.join(tmpdir(), 'catalog-test-'))
+    process.env.PRODUCT_STORAGE_DIR = controlDir
+    const args = ['tools/import-catalog.cjs', '--test']
+    if (scenario === 'design-tmart' || scenario === 'effect-export') args.push('--product-template=6')
+    run('node', args)
+    run('node', args)
+  }
   if (mode === 'integration') {
-    run('npx', ['--no-install', 'vitest', 'run', '--root', 'apps/api', `test/integration/${scenario}.integration.test.ts`])
+    const integrationCase = scenario === 'design-management' ? 'design-save' : scenario
+    run('npx', ['--no-install', 'vitest', 'run', '--root', 'apps/api', `test/integration/${integrationCase}.integration.test.ts`])
   } else {
     build('web')
-    run('npx', ['--no-install', 'playwright', 'test', `tests/e2e/${scenario}.spec.ts`])
+    // The recovery tests deliberately delist a product shared by the other save cases.
+    const cases = scenario === 'd10-session' ? ['tests/e2e/design-reopen.spec.ts'] : scenario === 'design-save'
+      ? ['--workers=1', 'tests/e2e/design-save.spec.ts', 'tests/e2e/design-save-retry.spec.ts', 'tests/e2e/design-save-recovery.spec.ts']
+      : [`tests/e2e/${scenario}.spec.ts`]
+    run('npx', ['--no-install', 'playwright', 'test', ...cases])
   }
 } catch (error) {
   failure = error
 } finally {
   try {
-    if (needsDatabase) stopTestDatabase()
+    if (started) db.remove()
+    if (controlDir) rmSync(controlDir, { recursive: true, force: true })
   } catch (error) {
     console.error(`测试库清理失败：${error instanceof Error ? error.message : String(error)}`)
     failure ??= error

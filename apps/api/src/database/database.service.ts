@@ -13,7 +13,7 @@ import { API_SETTINGS, type ApiSettings } from '../config/settings'
 export class DatabaseService implements OnModuleDestroy {
   private readonly logger = new Logger(DatabaseService.name)
   private readonly pool: Pool
-  private readonly db: NodePgDatabase
+  readonly db: NodePgDatabase
 
   constructor(@Inject(API_SETTINGS) settings: ApiSettings) {
     this.pool = new Pool({

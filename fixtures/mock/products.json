@@ -1,0 +1,72 @@
+{
+  "contexts": {
+    "synthetic-plane": {
+      "product": {
+        "id": "synthetic-plane-v1",
+        "productId": "synthetic-plane",
+        "name": "平面排版练习板（合成模板）",
+        "synthetic": true,
+        "palette": ["#ffffff", "#ebebeb", "#c7000b", "#171717"],
+        "faces": [
+          {
+            "id": "front",
+            "name": "正面",
+            "regions": [
+              {
+                "id": "front-main",
+                "name": "矩形区域",
+                "widthMm": 100,
+                "heightMm": 80,
+                "polygon": [
+                  { "x": 0, "y": 0 },
+                  { "x": 100, "y": 0 },
+                  { "x": 100, "y": 80 },
+                  { "x": 0, "y": 80 }
+                ]
+              },
+              {
+                "id": "front-small",
+                "name": "小型标记区",
+                "widthMm": 40,
+                "heightMm": 30,
+                "polygon": [
+                  { "x": 0, "y": 0 },
+                  { "x": 40, "y": 0 },
+                  { "x": 40, "y": 30 },
+                  { "x": 0, "y": 30 }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "back",
+            "name": "背面",
+            "regions": [
+              {
+                "id": "back-notch",
+                "name": "凹多边形区域",
+                "widthMm": 100,
+                "heightMm": 80,
+                "polygon": [
+                  { "x": 0, "y": 0 },
+                  { "x": 100, "y": 0 },
+                  { "x": 100, "y": 80 },
+                  { "x": 60, "y": 80 },
+                  { "x": 60, "y": 30 },
+                  { "x": 40, "y": 30 },
+                  { "x": 40, "y": 80 },
+                  { "x": 0, "y": 80 }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "policy": {
+        "id": "synthetic-policy-v1",
+        "maxLayersPerRegion": 20,
+        "maxCharactersPerLayer": 100
+      }
+    }
+  }
+}

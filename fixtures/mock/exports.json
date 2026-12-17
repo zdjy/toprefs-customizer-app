@@ -1,0 +1,71 @@
+{
+  "tasks": {
+    "queued": {
+      "taskId": "synthetic-export-queued",
+      "kind": "effect-image",
+      "status": "queued",
+      "designId": "synthetic-design-1",
+      "revision": 3,
+      "createdAt": "2026-12-15T10:05:00.000Z"
+    },
+    "running": {
+      "taskId": "synthetic-export-running",
+      "kind": "effect-image",
+      "status": "running",
+      "designId": "synthetic-design-1",
+      "revision": 3,
+      "createdAt": "2026-12-15T10:05:30.000Z"
+    },
+    "succeeded": {
+      "taskId": "synthetic-export-succeeded",
+      "kind": "production-zip",
+      "status": "succeeded",
+      "designId": "synthetic-design-1",
+      "revision": 3,
+      "createdAt": "2026-12-15T10:06:00.000Z",
+      "downloads": [
+        {
+          "name": "各设计面效果图",
+          "fileName": "合成效果图.png",
+          "contentType": "image/png"
+        },
+        {
+          "name": "制版资料包",
+          "fileName": "合成制版资料.zip",
+          "contentType": "application/zip"
+        }
+      ]
+    },
+    "failed": {
+      "taskId": "synthetic-export-failed",
+      "kind": "production-zip",
+      "status": "failed",
+      "designId": "synthetic-design-2",
+      "revision": 1,
+      "createdAt": "2026-12-15T10:07:00.000Z",
+      "failureMessage": "必需文件未生成，未交付缺项包，请手动重试"
+    },
+    "cancelled": {
+      "taskId": "synthetic-export-cancelled",
+      "kind": "effect-image",
+      "status": "cancelled",
+      "designId": "synthetic-design-2",
+      "revision": 1,
+      "createdAt": "2026-12-15T10:08:00.000Z"
+    }
+  },
+  "lowResolutionWarnings": [
+    {
+      "faceId": "front",
+      "regionId": "front-main",
+      "effectiveDpi": 120,
+      "level": "strong"
+    },
+    {
+      "faceId": "front",
+      "regionId": "front-small",
+      "effectiveDpi": 220,
+      "level": "warn"
+    }
+  ]
+}

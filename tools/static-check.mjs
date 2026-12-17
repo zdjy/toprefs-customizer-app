@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 轻量静态规则检查：只覆盖本项目已经明确的约束，不用占位规则冒充完整 lint。
+import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -36,6 +37,9 @@ function walk(directory) {
 
 const files = []
 walk(ROOT)
+for (const name of readdirSync(path.join(ROOT, 'tools'))) {
+  if (/\.[cm]?js$/.test(name)) execFileSync(process.execPath, ['--check', path.join(ROOT, 'tools', name)])
+}
 const relative = file => path.relative(ROOT, file).split(path.sep).join('/')
 const read = file => readFileSync(file, 'utf8')
 
@@ -83,7 +87,7 @@ const ignoreContent = read(path.join(ROOT, '.gitignore'))
 if (!/^\.env\s*$/m.test(ignoreContent)) {
   failures.push('.gitignore 未忽略 .env')
 }
-if (files.some(file => path.basename(file) === '.env')) {
+if (execFileSync('git', ['ls-files', '--', '.env', '.env.local', '.env.*.local', '**/.env', '**/.env.local'], { cwd: ROOT }).length) {
   failures.push('仓库中存在 .env 本机配置')
 }
 

@@ -12,6 +12,8 @@ export interface ApiMeta {
   requestId: string
   /** 服务端处理完成时间，ISO 8601（UTC）。 */
   serverTime: string
+  /** 仅前端模拟适配层生成的模拟信封带此标记；真实服务端响应不包含。 */
+  mock?: true
 }
 
 /**
@@ -48,6 +50,74 @@ export interface ApiErrorEnvelope {
 
 export type ApiEnvelope<T> = ApiSuccessEnvelope<T> | ApiErrorEnvelope
 
+export interface ControlRequest {
+  operationId: string
+  action: 'grant' | 'revoke'
+  expectedVersion: number
+  targetId: string
+}
+
+export interface ControlReceipt {
+  operationId: string
+  status: 'pending' | 'succeeded' | 'failed' | 'unknown'
+}
+
+export interface Membership {
+  label: string
+  active: boolean
+  expiresOn: string | null
+}
+export type SessionResult =
+  | { status: 'unavailable' | 'guest' | 'expired' }
+  | { status: 'authenticated'; id: string; name: string; membership?: Membership | null }
+
+export interface MallItem {
+  id: string
+  name: string
+  image: string
+  price?: string | null
+  salePrice?: string | null
+  originalPrice?: string | null
+  categoryId?: string | null
+  category?: string
+  brand?: string
+  description?: string
+  featured?: boolean
+  stock?: number | null
+  sku?: string | null
+  designable?: boolean
+  summary?: string
+  variants: Array<{
+    id: string
+    label: string
+    name?: string
+    image?: string
+    price?: string | null
+    stock?: number | null
+    soldOut?: boolean
+    designable?: boolean
+    sku?: string | null
+    color?: string | null
+    optionType?: string | null
+    accessory?: string | null
+    size?: string | null
+    model?: string | null
+  }>
+}
+export interface MallContext {
+  contextId?: string
+  product: MallItem
+  variantId: string | null
+  context: EditingContextResult
+}
+
+export interface ProductListResult {
+  items: { id: string; name: string; synthetic: true }[]
+}
+export type EditingContextResult = import('@toprefs-customizer/design-core').EditingContext
+
+export * from './mock'
+
 /** 仅用于显式启用的合成数据技术检查，不是客户导出契约。 */
 export interface TextOutputResult {
   document: import('@toprefs-customizer/design-core').DesignDocument
@@ -55,4 +125,23 @@ export interface TextOutputResult {
   generatorVersion: string
   pngBase64: string
   pdfBase64: string
+}
+
+export interface EffectFile {
+  key: string
+  name: string
+  width: number
+  height: number
+}
+export interface ExportJob {
+  jobId: string
+  revision: number
+  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  files: EffectFile[]
+}
+export interface EffectRequest {
+  purpose: 'effect'
+  operationId: string
+  designId: string
+  revision: number
 }

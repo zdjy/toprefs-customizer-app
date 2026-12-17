@@ -24,7 +24,11 @@ export class ApiExceptionFilter implements ExceptionFilter {
       ok: false,
       error: exception instanceof TextCheckError
         ? { code: 'invalid_request', message: exception.safeMessage, details: { reason: exception.reason } }
-        : describeHttpError(status),
+        : exception instanceof HttpException && status === 409 && exception.message === '请升级客户端'
+          ? { code: 'conflict', message: '请升级客户端后再打开商品或设计', details: { reason: 'client_upgrade_required' } }
+          : exception instanceof HttpException && status === 409 && ['revision_conflict', 'design_limit'].includes(exception.message)
+            ? { code: 'conflict', message: exception.message === 'revision_conflict' ? '其他窗口已保存更新' : '设计份数已满', details: { reason: exception.message } }
+            : describeHttpError(status),
       meta,
     }
 

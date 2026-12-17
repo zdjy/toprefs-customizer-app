@@ -11,6 +11,30 @@ export const router = createRouter({
       meta: { title: '本机运行状态' },
     },
     {
+      path: '/login',
+      name: 'login',
+      component: () => import('@/views/LoginView.vue'),
+      meta: { title: '账号登录', workbench: true },
+    },
+    {
+      path: '/products',
+      name: 'products',
+      component: () => import('@/views/ProductsView.vue'),
+      meta: { title: '选择练习模板' },
+    },
+    {
+      path: '/editor/:productId',
+      name: 'editor',
+      component: () => import('@/views/editor/EditorView.vue'),
+      meta: { title: '游客平面设计', workbench: true },
+    },
+    {
+      path: '/technical/operation-status',
+      name: 'operation-status',
+      component: () => import('@/views/OperationStatusView.vue'),
+      meta: { title: '核实控制操作' },
+    },
+    {
       path: '/technical/text-output',
       name: 'text-output',
       component: () => import('@/views/TextOutputView.vue'),

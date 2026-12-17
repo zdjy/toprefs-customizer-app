@@ -7,7 +7,7 @@ export class ApiRequestError extends Error {
   readonly status: number | null
   readonly requestId: string | null
 
-  constructor(code: ApiErrorCode | 'network_error', message: string, status: number | null, requestId: string | null) {
+  constructor(code: ApiErrorCode | 'network_error', message: string, status: number | null, requestId: string | null, readonly reason?: string) {
     super(message)
     this.name = 'ApiRequestError'
     this.code = code
@@ -26,11 +26,11 @@ const httpClient = ofetch.create({
 })
 
 interface ErrorPayloadLike {
-  error?: { code?: unknown; message?: unknown }
+  error?: { code?: unknown; message?: unknown; details?: { reason?: unknown } }
   meta?: { requestId?: unknown }
 }
 
-function readErrorPayload(payload: unknown): { code: ApiErrorCode | null; message: string | null; requestId: string | null } {
+function readErrorPayload(payload: unknown): { code: ApiErrorCode | null; message: string | null; requestId: string | null; reason?: string } {
   if (typeof payload !== 'object' || payload === null) {
     return { code: null, message: null, requestId: null }
   }
@@ -38,13 +38,14 @@ function readErrorPayload(payload: unknown): { code: ApiErrorCode | null; messag
   const code = typeof shaped.error?.code === 'string' ? (shaped.error.code as ApiErrorCode) : null
   const message = typeof shaped.error?.message === 'string' ? shaped.error.message : null
   const requestId = typeof shaped.meta?.requestId === 'string' ? shaped.meta.requestId : null
-  return { code, message, requestId }
+  const reason = shaped.error?.details?.reason
+  return { code, message, requestId, reason: typeof reason === 'string' ? reason : undefined }
 }
 
 function httpError(status: number, requestId: string | null, body: unknown): ApiRequestError {
   const payload = readErrorPayload(body)
   if (payload.code !== null && payload.message !== null) {
-    return new ApiRequestError(payload.code, payload.message, status, requestId ?? payload.requestId)
+    return new ApiRequestError(payload.code, payload.message, status, requestId ?? payload.requestId, payload.reason)
   }
   // 代理或网关返回的非信封错误不透传原文。
   return new ApiRequestError(
@@ -56,10 +57,10 @@ function httpError(status: number, requestId: string | null, body: unknown): Api
 }
 
 /** 二进制端点不解信封，但与 JSON 请求复用超时、禁缓存和安全错误。 */
-export async function requestBinary(path: string): Promise<ArrayBuffer> {
+export async function requestBinary(path: string, options: FetchOptions<'arrayBuffer'> = {}): Promise<ArrayBuffer> {
   let response: FetchResponse<ArrayBuffer>
   try {
-    response = await httpClient.raw(path, { responseType: 'arrayBuffer' })
+    response = await httpClient.raw(path, { ...options, responseType: 'arrayBuffer' })
   } catch (error: unknown) {
     const failure = error as FetchError
     throw new ApiRequestError('network_error', '无法连接运行服务，请确认服务已启动', failure.response?.status ?? null, null)

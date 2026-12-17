@@ -28,11 +28,13 @@ npm run test:integration -- app-health
 npm run test:e2e -- app-health
 npm run test:integration -- text-output
 npm run test:e2e -- text-output
-npm run dev:api             # 编译后启动 API（127.0.0.1:3210）
-npm run dev:web             # 启动前端（127.0.0.1:5183）
+npm run dev                 # 默认入口：等待开发库、构建、迁移、空库首次导入，验证就绪后打印商品页
+npm run dev:mock            # 兼容入口；dev 默认开启数据库目录和本机模拟账号
+npm run dev:api             # 只启动 API
+npm run dev:web             # 只启动前端
 ```
 
-端口、数据库连接与测试配置从环境读取，见 `.env.example`。运行态数据、`.env` 与构建产物不入库。
+根目录 `tools/environment.cjs` 按命令选择模式；`.env` → 模式文件 → 仅开发 `.env.local` → 进程覆盖，示例只作文档。个人配置、私有存储与构建产物不入库。并行验证使用独立项目名、端口、卷与文件目录；先检查工作树依赖是否为共享链接，勿在共享链接上执行安装。已有 Vite 进程时复用或从原窗口退出。
 
 ## 本仓约定
 

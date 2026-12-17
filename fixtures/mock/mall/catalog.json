@@ -1,0 +1,11 @@
+[
+  {"id":"1001","name":"模拟裁判哨","image":"whistle","state":"listed","variants":[
+    {"id":"11","color":"黑色","optionType":"","accessory":""}]},
+  {"id":"1002","name":"模拟服装","image":"shirt","state":"listed","variants":[
+    {"id":"21","color":"红色","optionType":"M","accessory":""},
+    {"id":"22","color":"红色","optionType":"L","accessory":""},
+    {"id":"23","color":"蓝色","optionType":"L","accessory":""}]},
+  {"id":"1003","name":"下架裁判哨","image":"whistle","state":"removed","variants":[{"id":"31","color":"黑色","optionType":"","accessory":""}]},
+  {"id":"1004","name":"新款训练服","image":"shirt","state":"unmapped","variants":[{"id":"41","color":"蓝色","optionType":"M","accessory":""}]},
+  {"id":"1005","name":"超时样品","image":"shirt","state":"timeout","variants":[{"id":"51","color":"红色","optionType":"L","accessory":""}]}
+]

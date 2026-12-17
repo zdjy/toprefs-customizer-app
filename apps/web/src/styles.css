@@ -1,11 +1,13 @@
+
+
 @import "tailwindcss";
 @import "tw-animate-css";
 
-/* 业务 UI 目前只确认明亮工作台：不定义 .dark 令牌，dark: 工具类在本项目不生效。 */
+/* Only the confirmed light workbench ships. */
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --font-sans: system-ui, -apple-system, "Microsoft YaHei", "PingFang SC", sans-serif;
   --font-heading: var(--font-sans);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -14,6 +16,7 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -25,44 +28,77 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-workspace: var(--workspace);
+  --color-canvas-label: var(--canvas-label);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) * 1.4);
 }
 
-/* 令牌取自 shadcn-vue 的 neutral 基础色，按业务语义命名后由组件复用。 */
 :root {
   color-scheme: light;
-  --background: oklch(0.985 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --background: #f5f5f5;
+  --foreground: #171717;
+  --card: #ffffff;
+  --card-foreground: #171717;
+  --popover: #ffffff;
+  --popover-foreground: #171717;
+  --primary: #c7000b;
+  --primary-hover: #a90009;
+  --primary-foreground: #ffffff;
+  --secondary: #f7f7f7;
+  --secondary-foreground: #3d3f42;
+  --muted: #f2f2f2;
+  --muted-foreground: #6f6f6f;
+  --accent: #f2f2f2;
+  --accent-foreground: #171717;
+  --destructive: #a4000b;
+  --border: #ebebeb;
+  --input: #8f8f8f;
+  --ring: #a4000b;
   --radius: 0.625rem;
+  --workspace: #ededed;
+  --dot: #d0d0d0;
+  --canvas-label: #555555;
+  --artboard-line: #8f8f8f;
+  --artboard-shadow: 0 2px 4px rgb(0 0 0 / 6%), 0 14px 34px rgb(0 0 0 / 12%);
+  --panel-left: 248px;
+  --panel-right: 304px;
+  --header-h: 64px;
 }
 
 @layer base {
-  * {
-    @apply border-border outline-ring/50;
+  * { @apply border-border; }
+  body { @apply bg-background text-foreground font-sans antialiased; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  ::selection { background: var(--primary); color: var(--primary-foreground); }
+  input, textarea { caret-color: var(--primary); accent-color: var(--foreground); }
+  * { scrollbar-color: var(--input) var(--secondary); }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
   }
+}
 
-  body {
-    @apply bg-background text-foreground font-sans antialiased;
-  }
+/* L15: the court enters once, independently of the controls. */
+.login-surface { background: linear-gradient(125deg, #eef2f5, #fafbfc 50%, #edf1f4); }
+.login-court { top: 0; right: 0; width: min(43vw, 610px); color: #c7d4de; }
+.court-paint { fill: #e7edf1; }
+.court-rim { stroke: #f99d65; }
+@media (width < 640px) {
+  .login-court { width: 94vw; right: 2vw; top: -26vw; }
+  .login-court > g { transform: translate(464px, 271px) rotate(-6deg); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .court-lines { animation: court-enter 800ms ease-in-out both; }
+  .court-rim { animation: rim-glint 550ms ease-in-out 450ms both; }
+}
+@keyframes court-enter { from { opacity: .08; } to { opacity: 1; } }
+@keyframes rim-glint { 40% { stroke: #ef813f; stroke-width: 5; } }
+
+@utility workspace-dots {
+  background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+  background-size: 16px 16px;
 }
 
 @layer base {
@@ -72,4 +108,37 @@
   body {
     @apply bg-background text-foreground;
   }
+}
+
+/* Shared feedback: the canvas and static sign-in surface opt out. */
+:root { --feedback-time: 180ms; --feedback-ease: cubic-bezier(0.2, 0.6, 0.2, 1); }
+html { scrollbar-gutter: stable; }
+html:has(dialog:modal) { overflow: hidden; }
+[data-slot="button"] { transition-property: background-color, color, border-color, opacity; transition-duration: var(--feedback-time); }
+[data-slot="button"]:not(:disabled):active { opacity: .78; }
+[data-slot="notice"] { border-inline-start-color: var(--primary); }
+@media (prefers-reduced-motion: no-preference) {
+  [data-layer="sheet"] { --feedback-from: translateY(1.25rem); }
+  [data-layer="drawer"] { --feedback-from: translateX(2rem); }
+  /* Closed native dialogs must leave the accessibility tree immediately. */
+  dialog[data-layer] { transition: opacity 150ms, transform 150ms; }
+  .feedback-enter-active, .feedback-leave-active {
+    transition: opacity 150ms, transform 150ms, visibility 150ms;
+  }
+  dialog[data-layer][open], .feedback-enter-active {
+    transition-duration: var(--feedback-time);
+    transition-timing-function: var(--feedback-ease);
+  }
+  dialog[data-layer]:not([open]), .feedback-enter-from, .feedback-leave-to {
+    opacity: 0;
+    transform: var(--feedback-from, translateY(.375rem));
+    pointer-events: none;
+  }
+  @starting-style {
+    dialog[data-layer][open] { opacity: 0; transform: var(--feedback-from, translateY(.375rem)); }
+  }
+  [data-slot="loading-block"] [aria-busy="true"]:not(.invisible), [role="alert"] {
+    animation: feedback-appear var(--feedback-time) var(--feedback-ease);
+  }
+  @keyframes feedback-appear { from { opacity: 0; } }
 }
