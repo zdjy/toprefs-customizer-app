@@ -127,6 +127,31 @@ export interface TextOutputResult {
   pdfBase64: string
 }
 
+export interface PrintRisk {
+  face: string
+  region: string
+  layer: number
+  ppi: number
+  level: 'low' | 'very-low'
+}
+
+export interface PrintCheck {
+  listed: boolean
+  checkId: string
+  expiresAt: number
+  risks: PrintRisk[]
+}
+
+export interface ProductionRequest extends Omit<EffectRequest, 'purpose'> {
+  purpose: 'production'
+  checkId: string
+  confirmed: boolean
+}
+
+export interface ProductionJob extends Omit<ExportJob, 'files'> {
+  files: { key: 'production'; name: string }[]
+}
+
 export interface EffectFile {
   key: string
   name: string

@@ -1,0 +1,1 @@
+ALTER TABLE "effect_jobs" ADD COLUMN "production" jsonb;

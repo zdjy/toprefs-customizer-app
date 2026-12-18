@@ -9,6 +9,7 @@ export const jobs = pgTable('effect_jobs', {
   operation: uuid('operation').notNull(),
   revisionId: uuid('revision_id').notNull().references(() => revisions.id),
   generator: text('generator').notNull(),
+  production: jsonb('production').$type<{ requestDigest: string; revision: number; digest?: string }>(),
   font: text('font').notNull(),
   status: text('status').notNull().$type<ExportJob['status']>(),
   files: jsonb('files').notNull().$type<(EffectFile & { digest: string })[]>(),

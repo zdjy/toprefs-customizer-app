@@ -37,7 +37,7 @@ test('无规格设计保存、重开及退出清除会籍', async ({ page }) => 
   const reopenedTree = await page.locator('body').ariaSnapshot()
   for (const tree of [savedTree, reopenedTree]) {
     expect(tree).not.toContain('保存和下载需要商城登录，目前尚未开放')
-    expect(tree).toContain('使用模拟账号可保存设计并下载效果图。制版资料暂未开放。')
+    expect(tree).toContain('使用模拟账号可保存设计、下载效果图和检查制版资料。')
     expect(tree).not.toContain('下载暂未开放')
   }
   await page.goto('/products')

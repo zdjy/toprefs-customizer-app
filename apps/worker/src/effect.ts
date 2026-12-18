@@ -1,3 +1,4 @@
+import { generatePackage } from './production'
 import { readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
@@ -56,5 +57,6 @@ async function render() {
   }
   await sharp({ create: { width: totalWidth, height: totalHeight, channels: 3, background: '#ffffff' } })
     .composite(cells).withIccProfile('srgb').png().toFile(file('overview.png'))
+  if (input.production) await generatePackage(directory, context, document, font, input.production, layerSvg)
 }
 render().catch(() => { process.stderr.write('effect_failed'); process.exitCode = 1 })

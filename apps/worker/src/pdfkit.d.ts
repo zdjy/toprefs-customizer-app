@@ -11,6 +11,10 @@ declare module 'pdfkit' {
     fillOpacity(opacity: number): this
     path(path: string): this
     fill(): this
+    image(image: Buffer, x: number, y: number, options: { width: number; height: number }): this
+    font(bytes: Buffer): this
+    fontSize(size: number): this
+    text(content: string): this
     end(): void
   }
   export = PDFDocument

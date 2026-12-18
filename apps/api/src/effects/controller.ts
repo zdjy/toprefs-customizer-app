@@ -5,7 +5,7 @@ import { IdentityService, requireWrite } from '../session/identity'
 import { identifier } from '../designs/service'
 import { EffectsService } from './service'
 
-@Controller('v1/exports')
+@Controller('v1')
 export class EffectsController {
   constructor(private readonly identity: IdentityService, private readonly effects: EffectsService, @Inject(API_SETTINGS) private readonly settings: ApiSettings) {}
   private owner(headers: IncomingHttpHeaders, write = false) {
@@ -13,16 +13,21 @@ export class EffectsController {
     if (write) requireWrite(headers)
     return this.identity.currentCustomer(headers)
   }
-  @Post()
+  @Post('designs/:id/export-checks')
+  @HttpCode(200)
+  async check(@Headers() headers: IncomingHttpHeaders, @Param('id') id: string, @Body() body: unknown) {
+    return this.effects.check(await this.owner(headers, true), identifier(id), body)
+  }
+  @Post('exports')
   @HttpCode(200)
   async create(@Headers() headers: IncomingHttpHeaders, @Body() body: unknown) {
     return this.effects.create(await this.owner(headers, true), body, () => this.identity.currentCustomer(headers))
   }
-  @Get(':id')
+  @Get('exports/:id')
   async status(@Headers() headers: IncomingHttpHeaders, @Param('id') id: string) {
     return this.effects.status(await this.owner(headers), identifier(id))
   }
-  @Post(':id/download')
+  @Post('exports/:id/download')
   @HttpCode(200)
   async download(@Headers() headers: IncomingHttpHeaders, @Param('id') id: string, @Body() body: unknown) {
     return this.effects.download(await this.owner(headers, true), identifier(id), body, () => this.identity.currentCustomer(headers))

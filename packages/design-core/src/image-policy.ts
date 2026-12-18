@@ -1,6 +1,16 @@
 import { EditorPolicyError } from './editor'
 export const MAX_IMAGE_BYTES = 10_000_000
 export const MAX_IMAGE_EDGE = 4096
+
+export function printResolution(image: { width: number; height: number }, placement: { widthMm: number; heightMm: number }) {
+  const horizontal = image.width * 25.4 / placement.widthMm
+  const vertical = image.height * 25.4 / placement.heightMm
+  const value = Math.min(horizontal, vertical)
+  const nearest = Math.round(value)
+  const ppi = Math.abs(value - nearest) <= Number.EPSILON * value * 2 ? nearest : value
+  const level: 'very-low' | 'low' | null = ppi < 150 ? 'very-low' : ppi < 300 ? 'low' : null
+  return { ppi, level }
+}
 export interface ImageMetadata { mime: 'image/png' | 'image/jpeg' | 'image/webp'; width: number; height: number }
 
 /** Inspect before browser decoding to reject oversized headers and animation without uploading bytes. */

@@ -59,7 +59,7 @@ async function reloadLatest() {
 const library = ref<HTMLDialogElement>()
 const signIn = ref<HTMLDialogElement>()
 const effect = ref<InstanceType<typeof EffectDialog>>()
-const requested = ref<'save' | 'library' | 'effect'>('save')
+const requested = ref<'save' | 'library' | 'effect' | 'production'>('save')
 const libraryError = ref('')
 const loadingLibrary = ref(false)
 const libraryOwner = ref('')
@@ -76,11 +76,11 @@ function cancelSignIn(): void {
   customer.cancel()
   signIn.value?.close()
 }
-async function customerAction(kind: 'save' | 'library' | 'effect'): Promise<void> {
+async function customerAction(kind: 'save' | 'library' | 'effect' | 'production'): Promise<void> {
   if (editor.saving || loadingLibrary.value) return
   requested.value = kind
-  if (kind === 'effect') {
-    if (!await effect.value?.open()) return
+  if (kind === 'effect' || kind === 'production') {
+    if (!await effect.value?.open(kind)) return
   } else if (kind === 'save') {
     if (!await editor.save()) return
   } else {
@@ -222,8 +222,8 @@ function returnToEditor(): void {
 
 async function checkLogin(label: typeof actions[number], source: EventTarget | null): Promise<void> {
   if (!editor.confirmPanel()) return
-  if (label === '下载效果图' && editor.contextId) {
-    await customerAction('effect')
+  if ((label === '下载效果图' || label === '下载制版资料') && editor.contextId) {
+    await customerAction(label === '下载效果图' ? 'effect' : 'production')
     return
   }
   if (label === '保存设计' && editor.contextId) {
@@ -448,9 +448,9 @@ onBeforeUnmount(() => {
       <Button class="mt-5 min-h-11 w-full" autofocus @click="returnToEditor"><ArrowLeft aria-hidden="true" />返回编辑</Button>
     </dialog>
     <p v-if="editor.contextId" id="unavailable-help" class="sr-only">
-      <template v-if="!editor.readOnly">使用模拟账号可保存设计并下载效果图。制版资料暂未开放。</template>
-      <template v-else-if="editor.saved">商品已下架，仅可查看并下载已保存版本的效果图。制版资料暂未开放。</template>
-      <template v-else>商品已下架，尚无已保存的效果图可下载。制版资料暂未开放。</template>
+      <template v-if="!editor.readOnly">使用模拟账号可保存设计、下载效果图和检查制版资料。</template>
+      <template v-else-if="editor.saved">商品已下架，仅可查看并导出已保存版本。</template>
+      <template v-else>商品已下架，尚无已保存版本可下载。</template>
     </p>
     <p v-else-if="!editor.selection" id="unavailable-help" class="sr-only">保存和下载需要商城登录，目前尚未开放，当前仅可练习编辑。</p>
     <LoadingBlock :busy="editor.busy" label="正在打开合成模板…" class="flex-1 p-3">

@@ -6,8 +6,10 @@ import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
-import type { EffectRequest, ExportJob } from '@toprefs-customizer/contracts'
-import { SAMPLE_FONT } from '@toprefs-customizer/design-core'
+import type { EffectRequest, ExportJob, ProductionRequest, ProductionJob } from '@toprefs-customizer/contracts'
+import { generator, verifyPackage } from './verify-package'
+import { PrintChecks, printRisks } from './checks'
+import { parseEditingContext, SAMPLE_FONT } from '@toprefs-customizer/design-core'
 import { DatabaseService } from '../database/database.service'
 import { API_SETTINGS, type ApiSettings } from '../config/settings'
 import { assets, designs, references, revisions } from '../designs/tables'
@@ -18,14 +20,17 @@ import { jobs } from './table'
 
 const execute = promisify(execFile)
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
-const generator = 'plane-1'
 type Job = typeof jobs.$inferSelect
 
-function parse(body: unknown): EffectRequest {
-  if (!body || typeof body !== 'object' || Object.keys(body).length !== 4 || !('purpose' in body) || body.purpose !== 'effect' ||
+function parse(body: unknown): EffectRequest | ProductionRequest {
+  if (!body || typeof body !== 'object' || !('purpose' in body) ||
     !('designId' in body) || !('operationId' in body) || !('revision' in body) || typeof body.revision !== 'number' ||
     !Number.isSafeInteger(body.revision) || body.revision < 1) throw new BadRequestException()
-  return { purpose: 'effect', designId: identifier(body.designId), operationId: identifier(body.operationId), revision: body.revision }
+  const common = { designId: identifier(body.designId), operationId: identifier(body.operationId), revision: body.revision }
+  if (body.purpose === 'effect' && Object.keys(body).length === 4) return { ...common, purpose: 'effect' }
+  if (body.purpose !== 'production' || Object.keys(body).length !== 6 || !('checkId' in body) ||
+    !('confirmed' in body) || typeof body.confirmed !== 'boolean') throw new BadRequestException()
+  return { ...common, purpose: 'production', checkId: identifier(body.checkId), confirmed: body.confirmed }
 }
 
 @Injectable()
@@ -34,6 +39,30 @@ export class EffectsService {
   private timer?: NodeJS.Timeout
   private readonly queue: { job: Job; authorize: () => Promise<string> }[] = []
   private busy = false
+  private readonly checks = new PrintChecks()
+
+  async check(owner: string, designId: string, body: unknown) {
+    if (!body || typeof body !== 'object' || !('purpose' in body) || body.purpose !== 'production' ||
+      !('revision' in body) || typeof body.revision !== 'number' || !Number.isSafeInteger(body.revision) ||
+      Object.keys(body).some(key => !['purpose', 'revision', 'jobId'].includes(key))) throw new BadRequestException()
+    const jobId = 'jobId' in body ? identifier(body.jobId) : undefined
+    const [saved] = await this.database.db.select({ id: revisions.id, current: designs.revision }).from(revisions)
+      .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, owner)))
+      .where(and(eq(revisions.owner, owner), eq(revisions.design, designId), eq(revisions.revision, body.revision)))
+    if (!saved) throw new NotFoundException()
+    if (jobId) {
+      const { job } = await this.owned(owner, jobId)
+      if (!job.production || job.revisionId !== saved.id || job.status !== 'succeeded') throw new ConflictException()
+    } else if (saved.current !== body.revision) throw new ConflictException()
+    const { context, document, linked, listed } = await this.inputs(owner, saved.id)
+    const sizes = new Map<string, { width: number; height: number }>()
+    for (const { asset } of linked) {
+      const bytes = await readFile(path.join(this.settings.catalogDir!, 'private', asset.id))
+      if (hash(bytes) !== asset.digest) throw new ConflictException()
+      sizes.set(asset.local, (await sharp(bytes).metadata()).autoOrient)
+    }
+    return this.checks.issue(owner, saved.id, printRisks(context, document, sizes), listed, jobId)
+  }
   constructor(private readonly database: DatabaseService, @Inject(API_SETTINGS) private readonly settings: ApiSettings) {}
 
   private directory(id: string) {
@@ -63,15 +92,20 @@ export class EffectsService {
 
   async create(owner: string, body: unknown, authorize: () => Promise<string>) {
     const input = parse(body)
+    const requestDigest = input.purpose === 'production' ? hash(Buffer.from(JSON.stringify(input))) : undefined
     const result = await this.database.db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${owner}))`)
       const [prior] = await tx.select({ job: jobs, design: revisions.design, revision: revisions.revision }).from(jobs)
         .innerJoin(revisions, eq(revisions.id, jobs.revisionId)).where(and(eq(jobs.owner, owner), eq(jobs.operation, input.operationId)))
       if (prior) {
-        if (prior.design !== input.designId || prior.revision !== input.revision) throw new ConflictException()
+        if (prior.design !== input.designId || prior.revision !== input.revision ||
+          prior.job.production?.requestDigest !== requestDigest) throw new ConflictException()
         return { job: prior.job, fresh: false }
       }
-      const [saved] = await tx.select({ revisionId: revisions.id, revision: designs.revision }).from(designs)
+      const [saved] = await tx.select({ revisionId: revisions.id, revision: designs.revision, listed: products.listed }).from(designs)
+        .innerJoin(contexts, eq(designs.context, contexts.id))
+        .innerJoin(versions, eq(versions.id, contexts.version))
+        .innerJoin(products, eq(products.id, versions.product))
         .innerJoin(revisions, and(eq(revisions.design, designs.id), eq(revisions.revision, designs.revision), eq(revisions.owner, owner)))
         .where(and(eq(designs.owner, owner), eq(designs.id, input.designId))).for('share')
       if (!saved) throw new NotFoundException()
@@ -80,11 +114,15 @@ export class EffectsService {
       const [active] = await tx.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.owner, owner), inArray(jobs.status, ['running','queued'])))
       if (active) throw new ConflictException()
       await authorize()
+      const check = input.purpose === 'production'
+        ? this.checks.require(input.checkId, owner, saved.revisionId, input.confirmed, saved.listed) : undefined
       const [job] = await tx.insert(jobs).values({ owner, operation: input.operationId, revisionId: saved.revisionId,
+        production: requestDigest ? { requestDigest, revision: input.revision } : null,
         generator, font: SAMPLE_FONT.sha256, status: 'queued', files: [] }).returning()
-      return { job, fresh: true }
+      return { job, fresh: true, check }
     })
     if (result.fresh) {
+      if (result.check) result.check.jobId = result.job.id
       this.queue.push({ job: result.job, authorize })
       void this.drain()
     }
@@ -92,24 +130,52 @@ export class EffectsService {
   }
 
   private async owned(owner: string, id: string) {
-    const [row] = await this.database.db.select({ job: jobs, revision: revisions.revision }).from(jobs)
+    const [row] = await this.database.db.select({ job: jobs, revision: revisions.revision, listed: products.listed }).from(jobs)
       .innerJoin(revisions, and(eq(revisions.id, jobs.revisionId), eq(revisions.owner, owner)))
       .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, owner)))
+      .innerJoin(contexts, eq(designs.context, contexts.id))
+      .innerJoin(versions, eq(versions.id, contexts.version))
+      .innerJoin(products, eq(products.id, versions.product))
       .where(and(eq(jobs.id, id), eq(jobs.owner, owner), gt(jobs.expires, new Date())))
     if (!row) throw new NotFoundException()
     return row
   }
 
-  async status(owner: string, id: string): Promise<ExportJob> {
+  async status(owner: string, id: string): Promise<ExportJob | ProductionJob> {
     const { job, revision } = await this.owned(owner, id)
+    if (job.production) {
+      const result: ProductionJob = { jobId: id, revision, status: job.status, files: [] }
+      if (job.status === 'succeeded') result.files.push({ key: 'production', name: '练习，禁止投产-v' + revision + '.zip' })
+      return result
+    }
     const files = job.status === 'succeeded' ? job.files.map(({ key, name, width, height }) => ({ key, name, width, height })) : []
     return { jobId: job.id, revision, status: job.status, files }
   }
 
   async download(owner: string, id: string, body: unknown, authorize: () => Promise<string>) {
-    if (!body || typeof body !== 'object' || Object.keys(body).length !== 1 || !('key' in body) || typeof body.key !== 'string') throw new BadRequestException()
-    const { job } = await this.owned(owner, id)
+    if (!body || typeof body !== 'object' || !('key' in body) || typeof body.key !== 'string') throw new BadRequestException()
+    const { job, listed } = await this.owned(owner, id)
     if (job.status !== 'succeeded') throw new ConflictException()
+    if (job.production) {
+      if (body.key !== 'production' || Object.keys(body).length !== 3 || !('checkId' in body) ||
+        !('confirmed' in body) || typeof body.confirmed !== 'boolean') throw new BadRequestException()
+      const checkId = identifier(body.checkId)
+      this.checks.require(checkId, owner, job.revisionId, body.confirmed, listed, id)
+      let archive: Buffer
+      try {
+        archive = await readFile(path.join(this.directory(id), 'production.zip'))
+        if (hash(archive) !== job.production.digest) throw Error('integrity')
+      } catch {
+        await this.fail(id)
+        throw new ServiceUnavailableException()
+      }
+      if (await authorize() !== owner) throw new ConflictException()
+      const current = await this.owned(owner, id)
+      if (current.job.status !== 'succeeded') throw new ConflictException()
+      this.checks.consume(checkId, owner, job.revisionId, body.confirmed, current.listed, id)
+      return new StreamableFile(archive, { type: 'application/zip', disposition: 'attachment; filename="practice-only.zip"' })
+    }
+    if (Object.keys(body).length !== 1) throw new BadRequestException()
     const selected = job.files.find(file => file.key === body.key)
     if (!selected) throw new NotFoundException()
     let output: Buffer | undefined
@@ -150,15 +216,15 @@ export class EffectsService {
     } finally { this.busy = false }
   }
 
-  private async generate(job: Job, authorize: () => Promise<string>) {
+  private async inputs(owner: string, revisionId: string) {
     const db = this.database.db
-    const [row] = await db.select({ document: revisions.document, version: versions, variant: variants.external, policy: contexts.policy }).from(revisions)
-      .innerJoin(designs, and(eq(revisions.design, designs.id), eq(designs.owner, job.owner)))
+    const [row] = await db.select({ document: revisions.document, version: versions, variant: variants.external, policy: contexts.policy, listed: products.listed }).from(revisions)
+      .innerJoin(designs, and(eq(revisions.design, designs.id), eq(designs.owner, owner)))
       .innerJoin(contexts, eq(designs.context, contexts.id)).innerJoin(versions, eq(versions.id, contexts.version))
       .innerJoin(products, and(eq(versions.product, products.id), eq(products.source, LOCAL_SOURCE)))
       .leftJoin(variants, and(eq(variants.id, contexts.variant), eq(variants.product, products.id)))
-      .where(and(eq(revisions.id, job.revisionId), eq(revisions.owner, job.owner)))
-    if (!row || row.document.productVersionId !== row.version.id || job.generator !== generator || job.font !== SAMPLE_FONT.sha256) throw Error('binding')
+      .where(and(eq(revisions.id, revisionId), eq(revisions.owner, owner)))
+    if (!row || row.document.productVersionId !== row.version.id) throw new ConflictException()
     const { item, templates } = row.version
     const context = templates[row.variant ?? 'product']
     const choice = item.variants.find(v => v.id === row.variant)
@@ -167,6 +233,19 @@ export class EffectsService {
     context.product = { ...context.product, id: row.version.id, productId: item.id, name: item.name }
     const photo = choice?.image ?? item.image
     if (!/^[a-f0-9]{64}\.(png|webp)$/.test(photo)) throw Error('photo')
+    const linked = await db.select({ asset: assets }).from(references).innerJoin(assets, eq(references.asset, assets.id))
+      .where(and(eq(references.revision, revisionId), eq(assets.owner, owner)))
+    try {
+      return { context: parseEditingContext(context), document: row.document, photo, linked, listed: row.listed }
+    } catch {
+      throw new BadRequestException()
+    }
+  }
+
+  private async generate(job: Job, authorize: () => Promise<string>) {
+    const db = this.database.db
+    if (job.generator !== generator || job.font !== SAMPLE_FONT.sha256) throw Error('binding')
+    const { context, document, photo, linked } = await this.inputs(job.owner, job.revisionId)
     await db.update(jobs).set({ status: 'running' }).where(eq(jobs.id, job.id))
     const dir = this.directory(job.id)
     await mkdir(dir, { recursive: true, mode: 0o700 })
@@ -177,10 +256,9 @@ export class EffectsService {
     }
     const root = this.settings.catalogDir!
     await stage(path.join(root, 'products', photo), photo.split('.')[0], 'product')
-    const linked = await db.select({ asset: assets }).from(references).innerJoin(assets, eq(references.asset, assets.id))
-      .where(and(eq(references.revision, job.revisionId), eq(assets.owner, job.owner)))
     for (const { asset } of linked) await stage(path.join(root, 'private', asset.id), asset.digest, 'asset-' + asset.local)
-    await writeFile(path.join(dir, 'input.json'), JSON.stringify({ context, document: row.document }), { mode: 0o600 })
+    const production = job.production && { revision: job.production.revision, generator }
+    await writeFile(path.join(dir, 'input.json'), JSON.stringify({ context, document, production }), { mode: 0o600 })
     await authorize()
     // Same local resource budget as the text-output worker.
     await execute(process.execPath, ['--max-old-space-size=256', path.resolve('apps/worker/dist/effect.js'), dir], { timeout: 30000, maxBuffer: 4096 })
@@ -197,8 +275,15 @@ export class EffectsService {
       await image.resize(1, 1).raw().toBuffer()
       files.push({ key, name, width, height, digest: hash(bytes) })
     }
+    if (job.production) {
+      const archive = await readFile(path.join(dir, 'production.zip'))
+      await verifyPackage(archive, context, document, job.production.revision, files, linked.map(row => row.asset))
+      job.production.digest = hash(archive)
+      for (const file of files) await rm(path.join(dir, file.key + '.png'))
+    }
     await this.owned(job.owner, job.id)
     await authorize()
-    await db.update(jobs).set({ status: 'succeeded', files }).where(and(eq(jobs.id, job.id), eq(jobs.status, 'running')))
+    await db.update(jobs).set({ status: 'succeeded', files: job.production ? [] : files, production: job.production })
+      .where(and(eq(jobs.id, job.id), eq(jobs.status, 'running')))
   }
 }

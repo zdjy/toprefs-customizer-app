@@ -331,13 +331,13 @@ export const useEditorStore = defineStore('editor', () => {
     } finally { if (expected === generation) saving.value = false }
     return false
   }
-  async function prepareEffect() {
+  async function prepareExport() {
     if (copyDraft.value) {
       saveMessage.value = '请先手动保存副本再下载'
       return
     }
     if (conflict.value) {
-      saveMessage.value = '请先处理保存冲突，再下载效果图'
+      saveMessage.value = '请先处理保存冲突，再下载'
       return
     }
     if (saving.value || importing.value || !contextId.value || !document.value) return
@@ -547,5 +547,5 @@ export const useEditorStore = defineStore('editor', () => {
   function chooseColor(value: string): void {
     if (confirmPanel()) commit({ kind: 'color' }, next => { next.color = value })
   }
-  return { designName, rename, forkConflict, conflict, prepareEffect, objectNumbers, hasDraft, draftError, appliedRevision, checkListing, checkingListing, checkIdentity: identity, listDesigns, reopen, contextId, designId, owner, saved, saving, saveMessage, readOnly, save, selection, productArt, context, font, document, region, regionId, layers, selected, selectedId, geometries, assets, error, busy, importing, changed, historySteps, undoCount, redoCount, open, dispose, select, chooseRegion, addText, addImage, replace, remove, duplicate, reorder, align, preview, displayed, dragging, resetDraft, discardPreview, previewPanel, confirmPanel, previewDrag, finishDrag, travel, chooseColor }
+  return { designName, rename, forkConflict, conflict, prepareExport, objectNumbers, hasDraft, draftError, appliedRevision, checkListing, checkingListing, checkIdentity: identity, listDesigns, reopen, contextId, designId, owner, saved, saving, saveMessage, readOnly, save, selection, productArt, context, font, document, region, regionId, layers, selected, selectedId, geometries, assets, error, busy, importing, changed, historySteps, undoCount, redoCount, open, dispose, select, chooseRegion, addText, addImage, replace, remove, duplicate, reorder, align, preview, displayed, dragging, resetDraft, discardPreview, previewPanel, confirmPanel, previewDrag, finishDrag, travel, chooseColor }
 })

@@ -159,7 +159,7 @@ for (const mobile of [false, true]) {
         await page.getByRole('button', { name: '保存设计' }).click()
         await login(page, mobile ? 'demo-b' : 'demo-a')
         await expect(page.getByTestId('save-message')).toHaveText('已保存')
-        await expect(page.locator('#unavailable-help')).toContainText('保存设计并下载效果图。制版资料暂未开放')
+        await expect(page.locator('#unavailable-help')).toContainText('保存设计、下载效果图和检查制版资料')
         expect((await listed(false)).rowCount).toBe(1)
         await effect(page)
         await answerPrompt()
