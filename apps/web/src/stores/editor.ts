@@ -1,6 +1,6 @@
-import { computed, markRaw, ref, shallowRef } from 'vue'
+import { computed, markRaw, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { assertLayerWithin, DesignHistory, emptyEditorDocument, layerGeometry, newTextLayer, parseEditorDocument, type Alignment, type EditAction, type EditingContext, type EditorDocument, type EditorLayer } from '@toprefs-customizer/design-core'
+import { assertLayerWithin, countCharacters, DesignHistory, emptyEditorDocument, layerGeometry, newTextLayer, parseEditorDocument, type Alignment, type EditAction, type EditingContext, type EditorDocument, type EditorLayer } from '@toprefs-customizer/design-core'
 import { fetchEditingContext, fetchEditorFont } from '@/api/products'
 import { readPreview, type PreviewAsset } from '@/views/editor/image-preview'
 
@@ -43,6 +43,38 @@ export const useEditorStore = defineStore('editor', () => {
   const region = computed(() => context.value?.product.faces.flatMap(face => face.regions).find(value => value.id === regionId.value))
   const layers = computed(() => document.value?.regions.find(value => value.regionId === regionId.value)?.layers ?? [])
   const selected = computed(() => layers.value.find(layer => layer.id === selectedId.value))
+  const copyLimitIssues = computed(() => {
+    const issues: { regionId: string; layerId: string | null; label: string; message: string }[] = []
+    if (!copyDraft.value || !context.value || !document.value) return issues
+    const policy = context.value.policy
+    for (const face of context.value.product.faces) {
+      for (const area of face.regions) {
+        const contents = document.value.regions.find(item => item.regionId === area.id)?.layers ?? []
+        const label = `${face.name} · ${area.name}`
+        if (contents.length > policy.maxLayersPerRegion) {
+          issues.push({ regionId: area.id, layerId: null, label,
+            message: `图层 ${contents.length} / ${policy.maxLayersPerRegion}，请减少 ${contents.length - policy.maxLayersPerRegion} 层` })
+        }
+        contents.forEach((layer, index) => {
+          if (layer.kind !== 'text') return
+          const characters = countCharacters(layer.text)
+          if (characters > policy.maxCharactersPerLayer) {
+            issues.push({ regionId: area.id, layerId: layer.id, label: `${label} · 文字图层 ${index + 1}`,
+              message: `文字 ${characters} / ${policy.maxCharactersPerLayer} 字，请删减 ${characters - policy.maxCharactersPerLayer} 字` })
+          }
+        })
+      }
+    }
+    return issues
+  })
+  watch(() => copyLimitIssues.value.length, (remaining, previous) => {
+    if (!copyDraft.value) return
+    if (previous > 0 && remaining === 0) {
+      saveMessage.value = '副本内容已符合当前上限，请手动保存设计'
+    } else if (previous === 0 && remaining > 0) {
+      saveMessage.value = '副本保留了全部内容，请按当前图层和文字上限调整后保存'
+    }
+  })
   const geometries = computed(() => font.value ? layers.value.map(layer => ({ layer, geometry: layerGeometry(layer, font.value!) })) : [])
   // Transient geometry never enters DesignHistory until the gesture or form is confirmed.
   const preview = shallowRef<{ layer: EditorLayer; geometry: ReturnType<typeof layerGeometry> }>()
@@ -360,7 +392,7 @@ export const useEditorStore = defineStore('editor', () => {
       }
     }
     if (!saved.value || !designId.value || !owner.value) return
-    return { designId: designId.value, revision: saved.value, owner: owner.value }
+    return { designId: designId.value, revision: saved.value, owner: owner.value, name: designName.value }
   }
   function commit(action: EditAction, change: (next: EditorDocument) => void): boolean {
     if (readOnly.value || !history.value || !context.value || !font.value) return false
@@ -398,6 +430,12 @@ export const useEditorStore = defineStore('editor', () => {
     select('')
     regionId.value = id
     error.value = ''
+  }
+  function locateCopyIssue(targetRegion: string, layerId: string | null): boolean {
+    if (!copyDraft.value || !confirmPanel()) return false
+    chooseRegion(targetRegion)
+    select(layerId ?? '')
+    return regionId.value === targetRegion && selectedId.value === (layerId ?? '')
   }
   function addLayer(layer: EditorLayer, kind: 'add' | 'duplicate' = 'add'): boolean {
     const success = commit({ kind, regionId: regionId.value, layerId: layer.id }, next => { next.regions.find(value => value.regionId === regionId.value)!.layers.push(layer) })
@@ -547,5 +585,5 @@ export const useEditorStore = defineStore('editor', () => {
   function chooseColor(value: string): void {
     if (confirmPanel()) commit({ kind: 'color' }, next => { next.color = value })
   }
-  return { designName, rename, forkConflict, conflict, prepareExport, objectNumbers, hasDraft, draftError, appliedRevision, checkListing, checkingListing, checkIdentity: identity, listDesigns, reopen, contextId, designId, owner, saved, saving, saveMessage, readOnly, save, selection, productArt, context, font, document, region, regionId, layers, selected, selectedId, geometries, assets, error, busy, importing, changed, historySteps, undoCount, redoCount, open, dispose, select, chooseRegion, addText, addImage, replace, remove, duplicate, reorder, align, preview, displayed, dragging, resetDraft, discardPreview, previewPanel, confirmPanel, previewDrag, finishDrag, travel, chooseColor }
+  return { copyLimitIssues, locateCopyIssue, designName, rename, forkConflict, conflict, prepareExport, objectNumbers, hasDraft, draftError, appliedRevision, checkListing, checkingListing, checkIdentity: identity, listDesigns, reopen, contextId, designId, owner, saved, saving, saveMessage, readOnly, save, selection, productArt, context, font, document, region, regionId, layers, selected, selectedId, geometries, assets, error, busy, importing, changed, historySteps, undoCount, redoCount, open, dispose, select, chooseRegion, addText, addImage, replace, remove, duplicate, reorder, align, preview, displayed, dragging, resetDraft, discardPreview, previewPanel, confirmPanel, previewDrag, finishDrag, travel, chooseColor }
 })

@@ -11,9 +11,45 @@ const { ROOT, load } = require('./environment.cjs')
 const { loadApiSettings } = require('../apps/api/dist/config/env')
 const { DatabaseService } = require('../apps/api/dist/database/database.service')
 const { DesignsService } = require('../apps/api/dist/designs/service')
+const { EffectsService } = require('../apps/api/dist/effects/service')
 const { CatalogService } = require('../apps/api/dist/catalog/service')
 const { emptyEditorDocument } = require('@toprefs-customizer/design-core')
 const sharp = require('sharp')
+
+test('缩略图清理中断保留归属标记，下一轮回收剩余私有输入', async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'catalog-test-'))
+  t.after(() => fs.rm(dir, { recursive: true, force: true }))
+  const settings = loadApiSettings({ ...load('test'), ENABLE_PRODUCT_CATALOG: '1', PRODUCT_STORAGE_DIR: dir })
+  const store = new DatabaseService(settings)
+  t.after(() => store.onModuleDestroy())
+  const effects = new EffectsService(store, settings)
+  const design = randomUUID()
+  const stage = path.join(dir, 'thumbnails', design, 'render-RETRY1')
+  const marker = '.thumbnail-' + design + '-render-RETRY1'
+  const inputs = ['input.json', 'asset-' + randomUUID()]
+  await fs.mkdir(stage, { recursive: true })
+  await fs.writeFile(path.join(stage, marker), '')
+  for (const name of inputs) await fs.writeFile(path.join(stage, name), 'private')
+
+  const unlink = fs.unlink
+  let removed
+  const fault = t.mock.method(fs, 'unlink', async file => {
+    if (path.dirname(file) !== stage || path.basename(file) === marker) return unlink(file)
+    if (removed) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    await unlink(file)
+    removed = path.basename(file)
+  })
+  await effects.sweepThumbnails()
+  fault.mock.restore()
+  const files = await fs.readdir(stage)
+  assert.ok(files.includes(marker))
+  assert.ok(inputs.includes(removed))
+  const remaining = inputs.find(name => name !== removed)
+  assert.deepEqual(files.sort(), [marker, remaining].sort())
+  assert.equal(await fs.readFile(path.join(stage, remaining), 'utf8'), 'private')
+  await effects.sweepThumbnails()
+  await assert.rejects(fs.stat(stage), { code: 'ENOENT' })
+})
 
 test('商品导入与私有原件的故障恢复', async t => {
   const { database } = await import('./compose.mjs')
@@ -61,7 +97,8 @@ test('商品导入与私有原件的故障恢复', async t => {
     if (!t.passed && !(await pool.query('select id from products')).rowCount) return
     await t.test('启动回收跨账号暂存，保留已绑定、续期与未过期原件', async () => {
       const store = new DatabaseService(settings)
-      const service = new DesignsService(store, settings)
+      const effects = new EffectsService(store, settings)
+      const service = new DesignsService(store, settings, effects)
       const catalog = new CatalogService(store, settings)
       try {
         const bytes = await sharp({ create: { width: 32, height: 32, channels: 3, background: 'blue' } }).png().toBuffer()
@@ -78,6 +115,8 @@ test('商品导入与私有原件的故障恢复', async t => {
         const document = emptyEditorDocument(context)
         document.regions[0].layers.push({ kind: 'image', id: randomUUID(), assetId: linked.local, widthMm: 8, heightMm: 8, xMm: 5, yMm: 5, rotationDeg: 0, flipX: false, flipY: false, opacity: 1 })
         const receipt = await service.save('alpha', { operationId: randomUUID(), contextId, expectedRevision: 0, document })
+        await t.waitFor(() => assert.equal(effects.thumbnailPending(receipt.designId, receipt.revision), false), { timeout: 30000 })
+        assert.ok(await service.thumbnail('alpha', receipt.designId, receipt.revision))
         const renewed = await stage('alpha', true)
         await fs.writeFile(renewed.file, 'damaged')
         await service.upload('alpha', renewed.local, bytes)

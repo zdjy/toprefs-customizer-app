@@ -2,7 +2,7 @@ import { Body, Controller, Get, Headers, HttpCode, Inject, NotFoundException, Pa
 import type { IncomingHttpHeaders } from 'node:http'
 import { API_SETTINGS, type ApiSettings } from '../config/settings'
 import { IdentityService, requireWrite } from '../session/identity'
-import { identifier } from '../designs/service'
+import { identifier } from '../designs/identifier'
 import { EffectsService } from './service'
 
 @Controller('v1')

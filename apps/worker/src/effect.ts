@@ -26,7 +26,10 @@ async function render() {
   if (createHash('sha256').update(font).digest('hex') !== SAMPLE_FONT.sha256) throw Error('font')
   const context = parseEditingContext(input.context)
   const document = parseEditorDocument(input.document, context, font)
-  const photo = await sharp(file('product')).rotate().resize(2048, 2048, { fit: 'inside' }).png().toBuffer({ resolveWithObject: true })
+  // A 256 CSS-pixel card at 2x density needs at most 512 pixels, including all faces.
+  const faceEdge = input.thumbnail === true ? 512 : 2048
+  const overviewEdge = input.thumbnail === true ? 512 : 4096
+  const photo = await sharp(file('product')).rotate().resize(faceEdge, faceEdge, { fit: 'inside' }).png().toBuffer({ resolveWithObject: true })
   const { width, height } = photo.info
   // Same 220 mm short edge and centered practice placement as the editor.
   const scale = Math.min(width, height) / 220
@@ -47,7 +50,7 @@ async function render() {
   }
   const columns = Math.ceil(Math.sqrt(faces.length))
   const rows = Math.ceil(faces.length / columns)
-  const ratio = 4096 / Math.max(columns * width, rows * height)
+  const ratio = overviewEdge / Math.max(columns * width, rows * height)
   const totalWidth = Math.round(columns * width * ratio)
   const totalHeight = Math.round(rows * height * ratio)
   const cells: { input: Buffer; left: number; top: number }[] = []

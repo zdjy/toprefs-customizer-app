@@ -3,7 +3,7 @@ import { ActionPicker, BusyButton, ConfirmDialog, LoadingBlock } from '@/compone
 import EffectDialog from './components/EffectDialog.vue'
 import LoginForm from '../mall/LoginForm.vue'
 import { useMallSession } from '../mall/useMallSession'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteUpdate, onBeforeRouteLeave, useRoute, RouterLink } from 'vue-router'
 import { useEditorStore } from '@/stores/editor'
 import { Button } from '@/components/ui/button'
@@ -19,7 +19,12 @@ import ViewTabs from './components/ViewTabs.vue'
 import MallAccount from '../mall/MallAccount.vue'
 const account = ref<InstanceType<typeof MallAccount>>()
 const route = useRoute()
+const fromDesigns = route.name === 'saved-design'
 const editor = useEditorStore()
+const returnLabel = computed(() => {
+  if (fromDesigns) return '返回我的设计'
+  return editor.selection ? '返回商品' : '返回模板'
+})
 const customer = useMallSession()
 const decision = ref<InstanceType<typeof ConfirmDialog>>()
 const nameDialog = ref<HTMLDialogElement>()
@@ -192,7 +197,7 @@ function syncWide(): void {
   fitViewport()
 }
 const selectionParts = computed(() => editor.selection ? editor.selection.split(' · ') : [])
-const productName = computed(() => selectionParts.value[0] ?? '游客练习')
+const productName = computed(() => selectionParts.value[0] ?? (fromDesigns ? '我的设计' : '游客练习'))
 const statusText = computed(() => {
   let state = editor.saved ? '已保存' : '尚未保存'
   if (editor.changed) state = '未保存更改'
@@ -274,6 +279,22 @@ function chooseRegion(event: Event): void {
   editor.chooseRegion(field.value)
   field.value = editor.regionId
 }
+async function showCopyIssues() {
+  if (!editor.confirmPanel()) return
+  tab.value = 'edit'
+  mobilePanel.value = 'tools'
+  await nextTick()
+  workspace.value?.querySelector<HTMLButtonElement>('[aria-label="副本超限项目"] button')?.focus()
+}
+async function focusCopyIssue(hasLayer: boolean) {
+  mobilePanel.value = hasLayer ? 'properties' : 'tools'
+  await nextTick()
+  const target = hasLayer
+    ? propertyBody.value?.querySelector<HTMLTextAreaElement>('[data-testid="layer-text"]')
+    : workspace.value?.querySelector<HTMLButtonElement>('[data-layer-id]')
+  target?.focus()
+  target?.scrollIntoView({ block: 'nearest' })
+}
 function chooseFace(event: Event): void {
   const next = editor.context?.product.faces.find(value => value.id === (event.target as HTMLSelectElement).value)
   if (next) editor.chooseRegion(next.regions[0].id)
@@ -302,7 +323,35 @@ function keyboard(event: KeyboardEvent): void {
     editor.replace({ ...editor.selected, xMm: editor.selected.xMm + delta[0] * step, yMm: editor.selected.yMm + delta[1] * step })
   }
 }
+async function openSavedDesign(id: string): Promise<void> {
+  const requestId = ++libraryRequest
+  const active = () => requestId === libraryRequest
+  editor.busy = true
+  editor.error = ''
+  try {
+    const owner = await editor.checkIdentity()
+    if (!active()) return
+    if (!owner) {
+      editor.error = '请返回我的设计，登录原账号后重新打开。'
+      return
+    }
+    const action = route.query.action
+    if (action !== undefined && action !== 'copy' && action !== 'rename') throw new Error('无效操作')
+    await editor.reopen(id, owner, active, action === 'copy')
+    if (!active()) return
+    tab.value = editor.readOnly ? 'preview' : 'edit'
+    if (action === 'rename' && !editor.readOnly) editName()
+  } catch {
+    if (active()) editor.error = '无法完整打开，请核对原账号和设计资源后重试。'
+  } finally {
+    if (active()) editor.busy = false
+  }
+}
 function openProduct(): void {
+  if (fromDesigns) {
+    void openSavedDesign(String(route.params.designId))
+    return
+  }
   const id = String(route.params.productId)
   const variant = route.query.variant
   if (variant === undefined) {
@@ -337,10 +386,10 @@ onBeforeUnmount(() => {
     <header class="flex items-center justify-between gap-1 border-b border-border bg-card py-1 pl-1 pr-2 lg:gap-2 lg:min-h-16 lg:gap-3 lg:px-6 lg:py-3">
       <div class="flex min-w-0 items-center gap-1 lg:gap-4">
         <RouterLink
-          to="/products" class="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-md text-sm underline-offset-4 hover:underline"
-          :aria-label="editor.selection ? '返回商品' : '返回模板'" data-testid="leave-editor"
+          :to="fromDesigns ? '/my-designs' : '/products'" class="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-md text-sm underline-offset-4 hover:underline"
+          :aria-label="returnLabel" data-testid="leave-editor"
         >
-          <ArrowLeft class="size-4" aria-hidden="true" /><span class="max-lg:sr-only">{{ editor.selection ? '返回商品' : '返回模板' }}</span>
+          <ArrowLeft class="size-4" aria-hidden="true" /><span class="max-lg:sr-only">{{ returnLabel }}</span>
         </RouterLink>
         <div class="relative flex min-w-0 flex-col">
           <h1 class="truncate text-base font-semibold lg:text-lg">{{ productName }}</h1>
@@ -356,7 +405,7 @@ onBeforeUnmount(() => {
             <span class="shrink-0">{{ statusText }}</span>
           </p>
         </div>
-        <Badge variant="secondary" class="hidden sm:inline-flex" title="当前为合成模板，仅可练习编辑">合成模板</Badge>
+        <Badge v-if="!fromDesigns" variant="secondary" class="hidden sm:inline-flex" title="当前为合成模板，仅可练习编辑">合成模板</Badge>
       </div>
       <div class="flex shrink-0 items-center gap-1 lg:gap-3" aria-describedby="unavailable-help">
         <template v-if="wide && editor.context">
@@ -411,7 +460,9 @@ onBeforeUnmount(() => {
         </div>
       </dialog>
       <span role="status" class="min-w-0 flex-1 wrap-anywhere" data-testid="save-message">{{ editor.saveMessage || '本机练习 · 仅使用模拟账号' }}</span>
-      <EffectDialog ref="effect" :key="editor.contextId" />
+      <Button v-if="editor.copyLimitIssues.length" variant="outline" class="min-h-11"
+        @click="showCopyIssues">查看超限项目（{{ editor.copyLimitIssues.length }}）</Button>
+      <EffectDialog :editor="editor" ref="effect" :key="editor.contextId" />
       <dialog ref="signIn" aria-label="登录后继续" class="m-auto w-11/12 max-w-md rounded-xl border bg-card p-6 text-card-foreground backdrop:bg-black/40" @cancel.prevent="cancelSignIn">
         <LoginForm :account="customer" modal @success="afterSignIn" />
         <Button variant="ghost" class="mt-3 w-full" @click="cancelSignIn">返回编辑</Button>
@@ -452,8 +503,9 @@ onBeforeUnmount(() => {
       <template v-else-if="editor.saved">商品已下架，仅可查看并导出已保存版本。</template>
       <template v-else>商品已下架，尚无已保存版本可下载。</template>
     </p>
+    <p v-else-if="fromDesigns" id="unavailable-help" class="sr-only">完整打开设计后才能使用保存和下载。</p>
     <p v-else-if="!editor.selection" id="unavailable-help" class="sr-only">保存和下载需要商城登录，目前尚未开放，当前仅可练习编辑。</p>
-    <LoadingBlock :busy="editor.busy" label="正在打开合成模板…" class="flex-1 p-3">
+    <LoadingBlock :busy="editor.busy" :label="fromDesigns ? '正在打开设计…' : '正在打开合成模板…'" class="flex-1 p-3">
       <div class="grid gap-3 lg:grid-cols-[15rem_1fr_18rem]">
         <div class="hidden rounded-md bg-muted lg:block" />
         <div class="h-[55dvh] rounded-md bg-muted" />
@@ -461,9 +513,9 @@ onBeforeUnmount(() => {
       </div>
     </LoadingBlock>
     <div v-if="!editor.busy && !editor.context" class="mx-auto flex max-w-lg flex-col gap-4 p-8">
-      <h2 class="text-lg font-semibold">模板未能打开</h2>
+      <h2 class="text-lg font-semibold">{{ fromDesigns ? '设计未能打开' : '模板未能打开' }}</h2>
       <p v-if="editor.error" role="alert">{{ editor.error }}</p>
-      <Button v-if="!editor.busy" variant="outline" @click="openProduct"><RotateCw aria-hidden="true" />重新打开模板</Button>
+      <Button variant="outline" @click="openProduct"><RotateCw aria-hidden="true" />{{ fromDesigns ? '重新打开设计' : '重新打开模板' }}</Button>
     </div>
     <template v-else-if="!editor.busy && editor.context">
       <div v-if="!wide" class="flex items-center gap-1 border-b border-border bg-card px-2 py-1 text-sm [&_button]:min-w-11">
@@ -475,13 +527,13 @@ onBeforeUnmount(() => {
           <select :value="editor.regionId" aria-label="设计区域" class="min-h-11 w-full min-w-0 appearance-none rounded-md border border-input bg-card pl-2 pr-7" @change="chooseRegion"><option v-for="item in face?.regions" :key="item.id" :value="item.id">{{ item.name }}</option></select>
           <ChevronDown class="pointer-events-none absolute right-1.5 size-4 text-muted-foreground" aria-hidden="true" />
         </span>
-        <ViewTabs v-model="currentTab" />
+        <ViewTabs v-if="!editor.readOnly" v-model="currentTab" />
       </div>
       <main v-if="tab === 'edit' && !editor.readOnly" id="editor-main"
         class="grid flex-1 lg:min-h-0 lg:grid-cols-[var(--panel-left)_minmax(0,1fr)_var(--panel-right)] lg:grid-rows-[minmax(0,1fr)]"
         :class="sideBySide ? 'min-h-40 grid-cols-[minmax(0,1fr)_45%] grid-rows-[minmax(0,1fr)_auto]': 'min-h-min grid-cols-[minmax(0,1fr)] grid-rows-[minmax(11rem,1fr)_auto_auto]'">
         <div :class="['order-2 min-h-0 min-w-0 overflow-y-auto border-t border-border bg-card lg:order-1 lg:flex lg:flex-col lg:overflow-hidden lg:border-t-0 lg:border-r', sideBySide ? 'col-start-2 row-start-1' : 'max-lg:max-h-[36dvh]', mobilePanel !== 'tools' && 'hidden']">
-          <ToolPanel :mobile="!wide" @close="mobilePanel = null" />
+          <ToolPanel :mobile="!wide" @close="mobilePanel = null" @locate="focusCopyIssue" />
         </div>
         <RegionCanvas class="order-1 min-h-0 lg:order-2" :class="{ 'row-span-2': sideBySide }" @pick="pickOnCanvas">
           <template v-if="wide" #tabs><ViewTabs v-model="currentTab" /></template>
@@ -513,7 +565,7 @@ onBeforeUnmount(() => {
       </main>
       <main v-else id="editor-main" class="flex min-h-0 flex-1 flex-col">
         <RegionCanvas readonly class="min-h-0 flex-1">
-          <template v-if="wide" #tabs><ViewTabs v-model="currentTab" /></template>
+          <template v-if="wide && !editor.readOnly" #tabs><ViewTabs v-model="currentTab" /></template>
           <template #overlay>
             <Alert v-if="editor.error && !editor.draftError" id="editor-error" variant="destructive" data-testid="editor-error" data-editor-overlay class="absolute inset-x-3 bottom-3 z-20 shadow-lg">
               <AlertTitle>未应用这次修改</AlertTitle><AlertDescription>{{ editor.error }}</AlertDescription>

@@ -10,13 +10,11 @@ import { DatabaseService } from '../database/database.service'
 import { project, LOCAL_SOURCE } from '../catalog/adapter'
 import { contexts, products, published, variants, versions } from '../catalog/tables'
 import { assets, designs, references, revisions } from './tables'
+import { EffectsService } from '../effects/service'
+import { identifier } from './identifier'
 
 const hash = (input: Buffer | string) => createHash('sha256').update(input).digest('hex')
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
-export function identifier(value: unknown): string {
-  if (typeof value !== 'string' || !uuid.test(value)) throw new BadRequestException()
-  return value
-}
+
 function parseSave(body: unknown) {
   if (!body || typeof body !== 'object' || Object.keys(body).length !== ('designName' in body ? 5 : 4) || !('contextId' in body) ||
       !('operationId' in body) || !('document' in body) || !('expectedRevision' in body)) throw new BadRequestException()
@@ -34,11 +32,13 @@ function template(version: typeof versions.$inferSelect, variant: string | null)
   if (!context) throw new NotFoundException()
   return { ...context, product: { ...context.product, productId: version.item.id, name: version.item.name, id: version.id } }
 }
+const designLimit = 100
 const receiptFields = { designId: revisions.design, revision: revisions.revision, operationId: revisions.operation }
 
 @Injectable()
 export class DesignsService {
-  constructor(private readonly database: DatabaseService, @Inject(API_SETTINGS) private readonly settings: ApiSettings) {}
+  constructor(private readonly database: DatabaseService, @Inject(API_SETTINGS) private readonly settings: ApiSettings,
+    private readonly effects: EffectsService) {}
 
   private sweepTimer?: NodeJS.Timeout
   private readonly logger = new Logger(DesignsService.name)
@@ -164,13 +164,13 @@ export class DesignsService {
     const digest = hash(JSON.stringify({ id, input }))
     const font = await readFile('fixtures/fonts/NotoSansSC.ttf')
     if (hash(font) !== SAMPLE_FONT.sha256) throw new ServiceUnavailableException()
-    return this.database.db.transaction(async tx => {
+    const result = await this.database.db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${owner}))`)
       const [old] = await tx.select({ ...receiptFields, digest: revisions.digest }).from(revisions)
         .where(and(eq(revisions.owner, owner), eq(revisions.operation, input.operation)))
       if (old) {
         if (old.digest !== digest) throw new ConflictException()
-        return { designId: old.designId, revision: old.revision, operationId: old.operationId }
+        return { receipt: { designId: old.designId, revision: old.revision, operationId: old.operationId } }
       }
       const [binding] = await tx.select({ version: versions, variant: variants.external, listed: products.listed, copyOwner: contexts.copyOwner, policy: contexts.policy }).from(contexts)
         .innerJoin(versions, eq(versions.id, contexts.version)).innerJoin(products, eq(products.id, versions.product))
@@ -209,16 +209,51 @@ export class DesignsService {
         }
       } else {
         if (input.expected !== 0) throw new BadRequestException()
-        const [total] = await tx.select({ n: sql<number>`count(*)::integer` }).from(designs).where(eq(designs.owner, owner))
-        if (total.n >= 100) throw new ConflictException('design_limit')
+        const { used, limit } = await this.usage(owner, tx)
+        if (used >= limit) throw new ConflictException('design_limit')
         const [created] = await tx.insert(designs).values({ owner, context: input.context, revision, designName: input.designName }).onConflictDoNothing().returning()
         if (!created) throw new ConflictException()
         design = created.id
       }
       const [saved] = await tx.insert(revisions).values({ owner, design, operation: input.operation, digest, revision, document }).returning()
       if (linked.length) await tx.insert(references).values(linked.map(asset => ({ revision: saved.id, asset })))
-      return { designId: design, revision, operationId: input.operation }
+      return { receipt: { designId: design, revision, operationId: input.operation }, revisionId: saved.id }
     })
+    if (result.revisionId) {
+      this.effects.queueThumbnail({ owner, designId: result.receipt.designId, revisionId: result.revisionId, revision: result.receipt.revision })
+    }
+    return result.receipt
+  }
+
+  private async thumbnailRevision(owner: string, id: string, revision: number) {
+    const [current] = await this.database.db.select({ id: revisions.id }).from(designs)
+      .innerJoin(revisions, and(eq(revisions.design, designs.id), eq(revisions.revision, designs.revision), eq(revisions.owner, owner)))
+      .where(and(eq(designs.id, id), eq(designs.owner, owner), eq(designs.revision, revision)))
+    if (!current) throw new NotFoundException()
+    return current.id
+  }
+
+  async retryThumbnail(owner: string, id: string, revision: number) {
+    const revisionId = await this.thumbnailRevision(owner, id, revision)
+    this.effects.queueThumbnail({ owner, designId: id, revisionId, revision })
+  }
+
+  async thumbnail(owner: string, id: string, revision: number) {
+    const revisionId = await this.thumbnailRevision(owner, id, revision)
+    if (this.effects.thumbnailPending(id, revision)) return null
+    const file = path.join(this.settings.catalogDir!, 'thumbnails', id, revisionId + '.png')
+    try {
+      return new StreamableFile(await readFile(file), { type: 'image/png' })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new NotFoundException()
+      throw new ServiceUnavailableException()
+    }
+  }
+
+  async usage(owner: string, db: Pick<DatabaseService['db'], 'select'> = this.database.db) {
+    const [total] = await db.select({ used: sql<number>`count(*)::integer` })
+      .from(designs).where(eq(designs.owner, owner))
+    return { used: total.used, limit: designLimit }
   }
 
   private owned() {
@@ -229,7 +264,7 @@ export class DesignsService {
   }
 
   async list(owner: string, v2 = false) {
-    const rows = await this.owned().where(and(eq(products.source, LOCAL_SOURCE), eq(designs.owner, owner))).orderBy(desc(designs.updated)).limit(100)
+    const rows = await this.owned().where(and(eq(products.source, LOCAL_SOURCE), eq(designs.owner, owner))).orderBy(desc(designs.updated), desc(designs.id))
     return { items: rows.map(({ version, variantId, listed, updated, designId, revision, designName }) => ({
       ...(v2 ? { designName } : {}),
       product: project(version, v2, variantId), variantId, listed, updated, designId, revision,

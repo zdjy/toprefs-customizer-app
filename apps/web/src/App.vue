@@ -13,7 +13,7 @@ watch(() => route.fullPath, notices.dismiss)
   <AppShell v-else>
     <RouterView />
     <template #footer>
-      <p>
+      <p v-if="route.name !== 'my-designs'">
         T01 运行基线：数据库可用与不可用都显示真实结果，接口不返回凭据、绝对路径或原始数据库错误。此页不代表商品设计业务已可用。
       </p>
     </template>

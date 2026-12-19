@@ -4,12 +4,30 @@ import { nextTick, ref, onBeforeUnmount } from 'vue'
 import { checkPrint, printJob, downloadPrint } from '@/api/effects/production'
 import type { ProductionRequest, ProductionJob, PrintCheck, EffectRequest, ExportJob } from '@toprefs-customizer/contracts'
 import { Button } from '@/components/ui/button'
-import { useEditorStore } from '@/stores/editor'
+import type { useEditorStore } from '@/stores/editor'
 import { ApiRequestError } from '@/api/client'
-import { loadSavedDesign } from '@/api/designs/library'
+import { listDesigns, loadSavedDesign } from '@/api/designs/library'
 import { createEffect, getEffect, readEffect } from '@/api/effects'
 
-const editor = useEditorStore()
+type SavedTarget = { owner: string; designId: string; revision: number; name: string }
+const { editor } = defineProps<{ editor?: ReturnType<typeof useEditorStore> }>()
+const emit = defineEmits<{ denied: [owner: string]; stale: [] }>()
+const selected = ref<SavedTarget>()
+const attemptedTarget = ref<SavedTarget>()
+const stale = ref(false)
+
+function markReadOnly() {
+  if (!editor) return
+  editor.readOnly = true
+  editor.saveMessage = '商品已下架，仅可查看'
+}
+
+function denied(cause: unknown) {
+  if (!selected.value || !(cause instanceof ApiRequestError) || ![401, 403].includes(cause.status ?? 0)) return false
+  close()
+  emit('denied', selected.value.owner)
+  return true
+}
 const decision = ref<InstanceType<typeof ConfirmDialog>>()
 const dialog = ref<HTMLDialogElement>()
 const job = ref<ExportJob>()
@@ -20,6 +38,8 @@ const error = ref('')
 let generation = 0
 let owner = ''
 let input: EffectRequest | undefined
+let effectTarget: SavedTarget | undefined
+let targetVerified = false
 let timer: ReturnType<typeof setTimeout> | undefined
 function close() {
   generation++
@@ -49,7 +69,11 @@ async function refresh(token: number) {
     }
   } catch (cause) {
     if (token !== generation) return
-    if (cause instanceof ApiRequestError && cause.status === 404) input = undefined
+    if (denied(cause)) return
+    if (cause instanceof ApiRequestError && [404, 409].includes(cause.status ?? 0)) {
+      input = undefined
+      lastJob = undefined
+    }
     error.value = '暂时无法确认任务，请核对登录账号和保存版本后重试。'
     message.value = ''
   }
@@ -65,9 +89,10 @@ function confirmSaved(revision: number) {
 const check = ref<PrintCheck>()
 const production = ref(false)
 const ready = ref(false)
-let printTarget: { owner: string; designId: string; revision: number } | undefined
+let printTarget: SavedTarget | undefined
 let printInput: ProductionRequest | undefined
 let packageJob: ProductionJob | undefined
+let printRetry = false
 
 async function preparePrint(token: number, savedConfirmed = false) {
   const target = printTarget
@@ -80,8 +105,7 @@ async function preparePrint(token: number, savedConfirmed = false) {
     const result = await checkPrint(target.owner, target.designId, target.revision, packageJob?.jobId)
     if (token !== generation) return
     if (!result.listed) {
-      editor.readOnly = true
-      editor.saveMessage = '商品已下架，仅可查看'
+      markReadOnly()
       if (!savedConfirmed && !await confirmSaved(target.revision)) {
         if (token === generation) close()
         return
@@ -93,6 +117,7 @@ async function preparePrint(token: number, savedConfirmed = false) {
     if (packageJob && !result.risks.length) ready.value = true
   } catch (cause) {
     if (token !== generation) return
+    if (denied(cause)) return
     if (cause instanceof ApiRequestError && (cause.status === 404 || cause.status === 409)) resetPrint()
     error.value = cause instanceof ApiRequestError && cause.status === 400
       ? '请补齐模板尺寸和区域坐标后重试。' : '请核对保存版本和图片后重试。'
@@ -136,6 +161,7 @@ async function generatePrint(token: number) {
     }
   } catch (cause) {
     if (token !== generation) return
+    if (denied(cause)) return
     if (cause instanceof ApiRequestError && [400, 404, 409].includes(cause.status ?? 0)) resetPrint()
     error.value = '无法确认生成结果，请核对保存版本和当前任务后重试。'
     message.value = ''
@@ -159,6 +185,7 @@ async function printAction() {
     message.value = '已发起下载。再次下载时将重新检查。'
   } catch (cause) {
     if (token !== generation) return
+    if (denied(cause)) return
     if (cause instanceof ApiRequestError && (cause.status === 503 || cause.status === 404)) resetPrint()
     error.value = '下载中断或文件已失效，请重试。'
     message.value = ''
@@ -174,50 +201,93 @@ function saveBlob(blob: Blob, name: string) {
   link.click()
   setTimeout(() => URL.revokeObjectURL(link.href), 0)
 }
-async function open(kind: 'effect' | 'production') {
-  if (pending.value || !dialog.value) return false
+async function open(kind: 'effect' | 'production', saved?: SavedTarget, resume = false) {
+  if (!dialog.value || (pending.value && !(resume && dialog.value.open))) return false
+  if (!resume) targetVerified = false
+  selected.value = saved
+  stale.value = false
   production.value = kind === 'production'
+  if (!resume) printRetry = false
   check.value = undefined
-  const confirmed = editor.readOnly
+  const confirmed = editor?.readOnly
   if (confirmed && (!editor.saved || !await confirmSaved(editor.saved))) return false
   const token = ++generation
   pending.value = true
   job.value = undefined
   error.value = ''
-  message.value = '正在核对保存版本…'
+  message.value = resume ? '正在恢复原下载任务…' : '正在核对保存版本…'
   await nextTick()
   if (token !== generation || !dialog.value?.isConnected) return false
-  dialog.value.showModal()
+  if (!dialog.value.open) dialog.value.showModal()
   try {
-    const target = await editor.prepareExport()
+    const result = saved ?? (resume ? production.value ? printTarget : effectTarget : await editor?.prepareExport())
     if (token !== generation) return false
-    if (!target || target === 'login') {
+    if (result === 'login') {
       close()
-      return target === 'login'
+      return true
     }
+    if (!result) {
+      close()
+      return false
+    }
+    const target = result
+    attemptedTarget.value = target
+    selected.value = target
     const current = await loadSavedDesign(target.designId, target.owner)
+    const listing = resume ? (await listDesigns(target.owner)).find(item => item.id === target.designId) : undefined
     if (token !== generation) return false
-    if (current.revision !== target.revision || current.contextId !== editor.contextId) {
-      editor.saveMessage = '保存版本已变化，请核对设计后再下载。当前修改已保留。'
+    if (!current || (resume && (!listing || listing.revision < target.revision))) {
+      if (editor) editor.saveMessage = '未能核对保存版本，请重试'
       close()
       return false
     }
-    if (!current.listed) {
-      editor.readOnly = true
-      editor.saveMessage = '商品已下架，仅可查看'
+    if (!resume && current.revision !== target.revision) {
+      if (editor) {
+        editor.saveMessage = '保存版本已变化，请核对设计后再下载。当前修改已保留。'
+        close()
+      } else {
+        pending.value = false
+        message.value = ''
+        stale.value = true
+        error.value = '保存版本已变化，请返回列表重新选择。'
+        emit('stale')
+      }
+      return false
     }
-    if (!current.listed && !confirmed && !await confirmSaved(target.revision)) {
+    if (!resume && !printRetry && editor && current.contextId !== editor.contextId) {
+      if (editor) {
+        editor.saveMessage = '保存版本已变化，请核对设计后再下载。当前修改已保留。'
+        close()
+      } else {
+        pending.value = false
+        message.value = ''
+        stale.value = true
+        error.value = '保存版本已变化，请返回列表重新选择。'
+        emit('stale')
+      }
+      return false
+    }
+    const listed = listing?.listed ?? current.listed
+    if (!listed) markReadOnly()
+    if (!listed && !confirmed && !await confirmSaved(target.revision)) {
       close()
       return false
     }
     if (token !== generation) return false
+    targetVerified = true
     if (production.value) {
       if (printTarget?.owner !== target.owner || printTarget.designId !== target.designId || printTarget.revision !== target.revision) resetPrint()
-      printTarget = target
+      printTarget = { ...target, name: resume ? target.name : current.designName }
+      attemptedTarget.value = printTarget
       if (printInput && packageJob?.status !== 'succeeded') await generatePrint(token)
-      else await preparePrint(token, !current.listed)
+      else {
+        printRetry = false
+        await preparePrint(token, !listed)
+      }
       return false
     }
+    effectTarget = { ...target, name: resume ? target.name : current.designName }
+    attemptedTarget.value = effectTarget
     const sameRequest = target.owner === owner && input?.designId === target.designId && input.revision === target.revision
     if (!sameRequest) {
       lastJob = undefined
@@ -225,10 +295,15 @@ async function open(kind: 'effect' | 'production') {
       input = { operationId: crypto.randomUUID(), purpose: 'effect', designId: target.designId, revision: target.revision }
     }
     await refresh(token)
-  } catch {
-    if (token === generation) {
+  } catch (cause) {
+    if (token !== generation || denied(cause)) return false
+    if (editor) {
       close()
       editor.saveMessage = '未能核对保存版本，请重试'
+    } else {
+      pending.value = false
+      message.value = ''
+      error.value = '未能核对保存版本，请重试'
     }
   }
   return false
@@ -237,12 +312,25 @@ async function download(key: string) {
   if (pending.value || !job.value) return
   pending.value = true
   const token = generation
+  let listingConfirmed = false
   try {
-    const blob = await getEffect(owner, job.value, key)
+    if (selected.value) {
+      const designs = await listDesigns(selected.value.owner)
+      if (token !== generation) return
+      const current = designs.find(item => item.id === selected.value?.designId)
+      if (!current || current.revision < job.value.revision) throw new ApiRequestError('not_found', '设计不可用', 404, null)
+      if (!current.listed) {
+        markReadOnly()
+        if (!await confirmSaved(job.value.revision)) return
+        if (token !== generation) return
+        listingConfirmed = true
+      }
+    }
+    const blob = await getEffect(owner, job.value, key, listingConfirmed)
     if (token !== generation) return
     saveBlob(blob, `effect-v${job.value.revision}-${key}.png`)
-  } catch {
-    if (token !== generation) return
+  } catch (cause) {
+    if (token !== generation || denied(cause)) return
     error.value = '文件暂不可用，请核对账号后重试。'
     message.value = ''
   } finally {
@@ -250,13 +338,22 @@ async function download(key: string) {
   }
 }
 function retry() {
-  if (production.value && packageJob?.status === 'succeeded' && printTarget) {
+  if (targetVerified && production.value && packageJob?.status === 'succeeded' && printTarget &&
+      (!selected.value || (printTarget.designId === selected.value.designId && printTarget.revision === selected.value.revision))) {
     error.value = ''
     void preparePrint(++generation)
     return
   }
-  close()
-  void open(production.value ? 'production' : 'effect')
+  const cachedTarget = production.value ? printTarget : effectTarget
+  const targetMatches = Boolean(cachedTarget && selected.value && cachedTarget.owner === selected.value.owner &&
+    cachedTarget.designId === selected.value.designId && cachedTarget.revision === selected.value.revision)
+  const canResumeRequest = targetVerified && (production.value
+    ? Boolean(targetMatches && printInput)
+    : Boolean(targetMatches && input))
+  const target = canResumeRequest ? cachedTarget : attemptedTarget.value
+  if (!target) return
+  printRetry = production.value && canResumeRequest && Boolean(packageJob)
+  void open(production.value ? 'production' : 'effect', target, canResumeRequest)
 }
 defineExpose({ open })
 </script>
@@ -265,8 +362,8 @@ defineExpose({ open })
   <ConfirmDialog ref="decision" />
   <dialog data-layer="dialog" ref="dialog" aria-labelledby="effect-title" class="m-auto max-h-[85dvh] w-11/12 max-w-md overflow-auto rounded-xl border bg-card p-5 text-card-foreground backdrop:bg-black/40" @cancel.prevent="close">
     <h2 id="effect-title" class="text-lg font-semibold">{{ production ? '制版资料 ZIP（练习）' : '下载效果图' }}</h2>
+    <p v-if="selected" class="mt-2 text-sm wrap-anywhere">{{ editor ? '下载目标：' : selected.name + ' · ' }}已保存的第 {{ selected.revision }} 版</p>
     <p v-if="production" class="my-2 text-sm">练习，禁止投产</p>
-    <p v-if="production && check && printTarget" class="text-sm">下载目标：已保存的第 {{ printTarget.revision }} 版</p>
     <ul v-if="check?.risks.length" class="divide-y text-sm">
       <li v-for="(risk, index) in check.risks" :key="index" class="py-2">
         {{ risk.face }} · {{ risk.region }} · 图层 {{ risk.layer }}
@@ -285,9 +382,9 @@ defineExpose({ open })
       </div>
     </div>
     <div class="mt-4 flex justify-end gap-2">
-      <Button variant="ghost" @click="close">返回编辑</Button>
-      <Button v-if="error" @click="retry">重试</Button>
-      <Button v-else-if="production && !pending" @click="printAction">
+      <Button variant="ghost" @click="close">{{ editor ? '返回编辑' : '返回列表' }}</Button>
+      <Button v-if="error && !stale" @click="retry">重试</Button>
+      <Button v-else-if="!error && production && !pending" @click="printAction">
         <template v-if="ready">下载制版 ZIP</template>
         <template v-else-if="!check">重新检查</template>
         <template v-else-if="check.risks.length">确认风险并继续</template>

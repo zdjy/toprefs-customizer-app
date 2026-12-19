@@ -58,6 +58,11 @@ function httpError(status: number, requestId: string | null, body: unknown): Api
 
 /** 二进制端点不解信封，但与 JSON 请求复用超时、禁缓存和安全错误。 */
 export async function requestBinary(path: string, options: FetchOptions<'arrayBuffer'> = {}): Promise<ArrayBuffer> {
+  return (await requestBinaryResponse(path, options)).bytes
+}
+
+/** 保留状态和媒体类型，供同时返回排队信封与私有图片的端点解析。 */
+export async function requestBinaryResponse(path: string, options: FetchOptions<'arrayBuffer'> = {}) {
   let response: FetchResponse<ArrayBuffer>
   try {
     response = await httpClient.raw(path, { ...options, responseType: 'arrayBuffer' })
@@ -79,7 +84,7 @@ export async function requestBinary(path: string, options: FetchOptions<'arrayBu
   if (!(response._data instanceof ArrayBuffer) || response._data.byteLength === 0) {
     throw new ApiRequestError('internal_error', '接口返回结构不符合预期', response.status, requestId)
   }
-  return response._data
+  return { bytes: response._data, status: response.status, contentType: response.headers.get('content-type') }
 }
 
 /**

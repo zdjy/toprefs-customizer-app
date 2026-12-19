@@ -12,7 +12,7 @@ import { database } from './compose.mjs'
 
 const mallScenarios = ["mall-mode","mall-session","mall-session-errors","mall-catalog","mall-variants","mall-product-errors"]
 const productionScenarios = ['production-export', 'production-download']
-const catalogScenarios = [...productionScenarios, 'design-management','d10-session','product-catalog','product-context','design-save','design-reopen','design-tmart','effect-export']
+const catalogScenarios = [...productionScenarios, 'my-designs', 'design-management','d10-session','product-catalog','product-context','design-save','design-reopen','design-tmart','design-preview','effect-export']
 const SCENARIOS = new Set([...catalogScenarios, ...mallScenarios, 'app-health', 'text-output', 'editor-policy', 'editor-guest', 'control-records', 'operation-status', 'session-isolation', 'mall-login'])
 
 function run(command, args, options = {}) {
@@ -52,7 +52,7 @@ if ((mode !== 'integration' && mode !== 'e2e') || !SCENARIOS.has(scenario)) {
 
 const catalog = catalogScenarios.includes(scenario)
 process.env.ENABLE_PRODUCT_CATALOG = catalog ? '1' : '0'
-process.env.ENABLE_MALL_MOCK = (mallScenarios.includes(scenario) || scenario.startsWith('design-') || scenario === 'd10-session' || scenario === 'effect-export' || productionScenarios.includes(scenario)) ? '1' : '0'
+process.env.ENABLE_MALL_MOCK = (mallScenarios.includes(scenario) || scenario.startsWith('design-') || scenario === 'my-designs' || scenario === 'd10-session' || scenario === 'effect-export' || productionScenarios.includes(scenario)) ? '1' : '0'
 const isControl = scenario === 'control-records' || scenario === 'operation-status'
 const needsDatabase = scenario === 'app-health' || isControl || catalog || mallScenarios.includes(scenario)
 let failure = null

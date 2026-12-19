@@ -23,6 +23,18 @@ export const router = createRouter({
       meta: { title: '选择练习模板' },
     },
     {
+      path: '/my-designs',
+      name: 'my-designs',
+      component: () => import('@/views/MyDesignsView.vue'),
+      meta: { title: '我的设计' },
+    },
+    {
+      path: '/my-designs/:designId',
+      name: 'saved-design',
+      component: () => import('@/views/editor/EditorView.vue'),
+      meta: { title: '我的设计', workbench: true },
+    },
+    {
       path: '/editor/:productId',
       name: 'editor',
       component: () => import('@/views/editor/EditorView.vue'),

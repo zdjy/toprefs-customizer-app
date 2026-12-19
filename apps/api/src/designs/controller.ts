@@ -1,9 +1,17 @@
-import { Body, Controller, Get, Headers, HttpCode, Inject, NotFoundException, Param, PayloadTooLargeException, Post, Put, Req } from '@nestjs/common'
-import type { IncomingHttpHeaders, IncomingMessage } from 'node:http'
+import { BadRequestException, Body, Controller, Get, Headers, HttpCode, Inject, NotFoundException, Param, PayloadTooLargeException, Post, Put, Query, Req, Res } from '@nestjs/common'
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
 import { MAX_IMAGE_BYTES } from '@toprefs-customizer/design-core'
 import { API_SETTINGS, type ApiSettings } from '../config/settings'
 import { IdentityService, requireWrite } from '../session/identity'
-import { DesignsService, identifier } from './service'
+import { DesignsService } from './service'
+import { identifier } from './identifier'
+
+function thumbnailRevision(query: Record<string, unknown>): number {
+  const revision = query.revision
+  if (Object.keys(query).length !== 1 || typeof revision !== 'string' || !/^[1-9][0-9]*$/.test(revision) ||
+      Number(revision) > 2147483647) throw new BadRequestException()
+  return Number(revision)
+}
 
 @Controller(['v1', 'v2'])
 export class DesignsController {
@@ -48,8 +56,29 @@ export class DesignsController {
   async update(@Req() req: IncomingMessage, @Headers() headers: IncomingHttpHeaders, @Param('id') id: string, @Body() body: unknown) {
     return this.service.save(await this.owner(headers, true), body, identifier(id), req.url?.startsWith('/api/v2/'))
   }
+  @Get('design-usage')
+  async usage(@Headers() headers: IncomingHttpHeaders) {
+    return this.service.usage(await this.owner(headers))
+  }
   @Get('designs')
   async list(@Req() req: IncomingMessage, @Headers() headers: IncomingHttpHeaders) { return this.service.list(await this.owner(headers), req.url?.startsWith('/api/v2/')) }
+  @Post('designs/:id/thumbnail')
+  @HttpCode(202)
+  async retryThumbnail(@Headers() headers: IncomingHttpHeaders, @Param('id') id: string,
+    @Query() query: Record<string, unknown>) {
+    const owner = await this.owner(headers, true)
+    await this.service.retryThumbnail(owner, identifier(id), thumbnailRevision(query))
+    return { status: 'pending' }
+  }
+  @Get('designs/:id/thumbnail')
+  async thumbnail(@Headers() headers: IncomingHttpHeaders, @Param('id') id: string,
+    @Query() query: Record<string, unknown>, @Res({ passthrough: true }) response: ServerResponse) {
+    const owner = await this.owner(headers)
+    const image = await this.service.thumbnail(owner, identifier(id), thumbnailRevision(query))
+    if (image) return image
+    response.statusCode = 202
+    return { status: 'pending' }
+  }
   @Get('designs/:id')
   async detail(@Req() req: IncomingMessage, @Headers() headers: IncomingHttpHeaders, @Param('id') id: string) {
     return this.service.detail(await this.owner(headers), identifier(id), req.url?.startsWith('/api/v2/'))

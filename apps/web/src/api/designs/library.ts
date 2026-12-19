@@ -15,6 +15,7 @@ function summary(row: Record<string, unknown>) {
   return {
     designName: row.designName || item.name, id: uuid(row.designId), revision: row.revision, listed: row.listed, productId: item.id,
     label: choice?.label ?? '', image: mallImage(item, choice?.id ?? null), name: item.name,
+    updatedAt: Date.parse(row.updated),
     time: new Date(row.updated).toLocaleString('zh-CN', { dateStyle: 'short', timeStyle: 'short' }),
   }
 }
@@ -24,6 +25,17 @@ export async function copyContext(id: string, owner: string, product: ReturnType
   onlyFields(result, ['contextId', 'policy'])
   return { id: uuid(result.contextId), context: parseEditingContext({ product, policy: result.policy }) }
 }
+export async function designUsage(owner: string) {
+  const data = objectValue(await request('/v2/design-usage', { headers: headers(owner) }))
+  onlyFields(data, ['used', 'limit'])
+  const { used, limit } = data
+  if (typeof used !== 'number' || !Number.isSafeInteger(used) || used < 0 ||
+      typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0) {
+    throw new Error('设计份数无效')
+  }
+  return { used, limit }
+}
+
 export async function listDesigns(owner: string) {
   const data = objectValue(await request('/v2/designs', { headers: headers(owner) }))
   onlyFields(data, ['items'])

@@ -5,12 +5,15 @@ import { Button } from '@/components/ui/button'
 import { ChevronDown, ChevronsDown, ChevronsUp, Copy, Image, ImagePlus, Trash2, Type } from 'lucide-vue-next'
 
 defineProps<{ mobile: boolean }>()
-const emit = defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; locate: [hasLayer: boolean] }>()
 
 const editor = useEditorStore()
 const fileInput = ref<HTMLInputElement>()
 const orderedLayers = computed(() => [...editor.layers].reverse())
 const selectedIndex = computed(() => editor.layers.findIndex(layer => layer.id === editor.selectedId))
+function locateIssue(regionId: string, layerId: string | null) {
+  if (editor.locateCopyIssue(regionId, layerId)) emit('locate', layerId !== null)
+}
 async function upload(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -26,7 +29,20 @@ async function upload(event: Event): Promise<void> {
         <h2 class="font-semibold">图层</h2>
         <Button variant="ghost" size="icon" aria-label="收起面板" title="收起面板" @click="emit('close')"><ChevronDown aria-hidden="true" /></Button>
       </div>
-      <section v-else class="flex flex-col gap-3">
+      <section v-if="editor.copyLimitIssues.length" aria-label="副本超限项目" class="rounded-lg border border-destructive p-3">
+        <h2 class="text-sm font-semibold text-destructive">副本超限项目（{{ editor.copyLimitIssues.length }}）</h2>
+        <p class="mt-2 text-xs leading-relaxed text-muted-foreground">全部内容已保留。选择问题可定位到对应区域或文字图层，修正后再手动保存。</p>
+        <ul class="mt-2 flex flex-col gap-1">
+          <li v-for="issue in editor.copyLimitIssues" :key="issue.regionId + '-' + (issue.layerId ?? 'layers')">
+            <Button type="button" variant="ghost" class="h-auto min-h-11 w-full flex-col items-start whitespace-normal px-2 py-2 text-left"
+              @click="locateIssue(issue.regionId, issue.layerId)">
+              <span class="wrap-anywhere text-xs font-medium">{{ issue.label }}</span>
+              <span class="wrap-anywhere text-xs text-muted-foreground">{{ issue.message }}</span>
+            </Button>
+          </li>
+        </ul>
+      </section>
+      <section v-if="!mobile" class="flex flex-col gap-3">
         <h2 class="text-sm font-semibold">添加图文</h2>
         <div class="grid grid-cols-2 gap-2">
           <Button data-testid="add-text" variant="outline" :disabled="!editor.context" @click="editor.addText"><Type aria-hidden="true" />添加文字</Button>

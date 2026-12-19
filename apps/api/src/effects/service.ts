@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, Logger, Not
 import { and, eq, gt, inArray, lt, sql } from 'drizzle-orm'
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import sharp from 'sharp'
@@ -13,7 +13,7 @@ import { parseEditingContext, SAMPLE_FONT } from '@toprefs-customizer/design-cor
 import { DatabaseService } from '../database/database.service'
 import { API_SETTINGS, type ApiSettings } from '../config/settings'
 import { assets, designs, references, revisions } from '../designs/tables'
-import { identifier } from '../designs/service'
+import { identifier, uuid } from '../designs/identifier'
 import { contexts, products, versions, variants } from '../catalog/tables'
 import { LOCAL_SOURCE } from '../catalog/adapter'
 import { jobs } from './table'
@@ -21,6 +21,11 @@ import { jobs } from './table'
 const execute = promisify(execFile)
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 type Job = typeof jobs.$inferSelect
+type Thumbnail = { owner: string; designId: string; revisionId: string; revision: number }
+
+function thumbnailMarker(designId: string, stageName: string) {
+  return '.thumbnail-' + designId + '-' + stageName
+}
 
 function parse(body: unknown): EffectRequest | ProductionRequest {
   if (!body || typeof body !== 'object' || !('purpose' in body) ||
@@ -40,6 +45,121 @@ export class EffectsService {
   private readonly queue: { job: Job; authorize: () => Promise<string> }[] = []
   private busy = false
   private readonly checks = new PrintChecks()
+  private readonly thumbnails = new Map<string, Thumbnail>()
+  private renderingThumbnail = false
+
+  thumbnailPending(designId: string, revision: number) {
+    return this.thumbnails.get(designId)?.revision === revision
+  }
+
+  queueThumbnail(task: Thumbnail) {
+    const previous = this.thumbnails.get(task.designId)
+    if (previous && previous.revision >= task.revision) return
+    // Reinsert at the tail even if the iterator is currently rendering this design.
+    this.thumbnails.delete(task.designId)
+    this.thumbnails.set(task.designId, task)
+    if (!this.renderingThumbnail) void this.drainThumbnails()
+  }
+
+  // One local renderer for cards. A new save replaces any queued work for the same design.
+  private async drainThumbnails() {
+    this.renderingThumbnail = true
+    for (const [id, task] of this.thumbnails) {
+      try {
+        await this.renderThumbnail(task)
+      } catch {
+        this.logger.warn('thumbnail_generation_failed')
+      }
+      if (this.thumbnails.get(id) === task) this.thumbnails.delete(id)
+    }
+    this.renderingThumbnail = false
+  }
+
+  private async renderThumbnail(task: Thumbnail) {
+    const { designId, revisionId, owner, revision } = task
+    const dir = path.join(this.settings.catalogDir!, 'thumbnails', designId)
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    const stage = await mkdtemp(path.join(dir, 'render-'))
+    try {
+      await writeFile(path.join(stage, thumbnailMarker(designId, path.basename(stage))), '', { flag: 'wx', mode: 0o600 })
+      const inputs = await this.inputs(owner, revisionId)
+      await this.render(stage, inputs, { thumbnail: true })
+      const [current] = await this.database.db.select({ id: designs.id }).from(designs)
+        .where(and(eq(designs.id, designId), eq(designs.owner, owner), eq(designs.revision, revision)))
+      if (!current) return
+      // Publish only a complete PNG. A revision-specific key also isolates any late result.
+      const name = revisionId + '.png'
+      await rename(path.join(stage, 'overview.png'), path.join(dir, name))
+      await this.removeOldThumbnails(dir, designId)
+    } finally {
+      await this.removeThumbnailStage(stage, designId, 'finished')
+    }
+  }
+
+  // Only the database can establish that a PNG belongs to an older revision of this design.
+  private async removeOldThumbnails(dir: string, designId: string) {
+    const ids = (await readdir(dir, { withFileTypes: true }))
+      .filter(entry => entry.isFile() && entry.name.endsWith('.png'))
+      .map(entry => entry.name.slice(0, -4))
+      .filter(id => uuid.test(id))
+    if (!ids.length) return
+    const stale = await this.database.db.select({ id: revisions.id }).from(revisions)
+      .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, revisions.owner)))
+      .where(and(eq(designs.id, designId), inArray(revisions.id, ids), lt(revisions.revision, designs.revision)))
+    for (const { id } of stale) await rm(path.join(dir, id + '.png'), { force: true })
+  }
+
+  private async removeThumbnailStage(stage: string, designId: string, source: 'finished' | 'sweep') {
+    try {
+      if (!(await lstat(stage)).isDirectory()) return
+      const files = await readdir(stage, { withFileTypes: true })
+      if (source === 'sweep' && this.thumbnails.has(designId)) return
+      const marker = thumbnailMarker(designId, path.basename(stage))
+      if (!files.some(file => file.name === marker)) return
+      if (!files.every(file => file.isFile() && (
+        file.name === marker ||
+        /^(product|input\.json|overview\.png|face-\d+\.png)$/.test(file.name) ||
+        (file.name.startsWith('asset-') && uuid.test(file.name.slice(6)))
+      ))) {
+        this.logger.warn('thumbnail_cleanup_unrecognized_file')
+        return
+      }
+
+      // Keep proof of ownership until every private input has been removed, even across a crash.
+      for (const file of files) {
+        if (file.name !== marker) await unlink(path.join(stage, file.name))
+      }
+      await unlink(path.join(stage, marker))
+      await rmdir(stage)
+    } catch {
+      this.logger.warn('thumbnail_cleanup_failed')
+    }
+  }
+
+  // The single API owns this store. Retry failed removals hourly, including leftovers from a crash.
+  private async sweepThumbnails() {
+    const root = path.join(this.settings.catalogDir!, 'thumbnails')
+    try {
+      if (!(await lstat(root)).isDirectory()) return
+      for (const design of await readdir(root, { withFileTypes: true })) {
+        if (!design.isDirectory() || !uuid.test(design.name)) continue
+        const dir = path.join(root, design.name)
+        try {
+          for (const entry of await readdir(dir, { withFileTypes: true })) {
+            // The map includes running work even while a newer revision replaces it.
+            if (this.thumbnails.has(design.name)) break
+            if (!entry.isDirectory() || !/^render-[a-zA-Z0-9]{6}$/.test(entry.name)) continue
+            await this.removeThumbnailStage(path.join(dir, entry.name), design.name, 'sweep')
+          }
+          if (!this.thumbnails.has(design.name)) await this.removeOldThumbnails(dir, design.name)
+        } catch {
+          this.logger.warn('thumbnail_cleanup_failed')
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.logger.warn('thumbnail_cleanup_failed')
+    }
+  }
 
   async check(owner: string, designId: string, body: unknown) {
     if (!body || typeof body !== 'object' || !('purpose' in body) || body.purpose !== 'production' ||
@@ -71,14 +191,23 @@ export class EffectsService {
   }
 
   async onModuleInit() {
-    if (!this.settings.catalogDir || process.env.ENABLE_MALL_MOCK !== '1') return
+    if (!this.settings.catalogDir) return
+    await this.sweepThumbnails()
+    const exportsEnabled = process.env.ENABLE_MALL_MOCK === '1'
+    if (exportsEnabled) await this.recoverExports()
+    this.timer = setInterval(() => {
+      void this.sweepThumbnails()
+      if (exportsEnabled) void this.sweep().catch(() => this.logger.warn('effect_cleanup'))
+    }, 60 * 60 * 1000)
+    this.timer.unref()
+  }
+
+  private async recoverExports() {
     // One local API owns this isolated store. Never publish leftovers from a stopped worker.
     const interrupted = await this.database.db.update(jobs).set({ status: 'failed', files: [] })
       .where(inArray(jobs.status, ['running','queued'])).returning({ id: jobs.id })
     for (const row of interrupted) await this.remove(row.id)
     await this.sweep()
-    this.timer = setInterval(() => void this.sweep().catch(() => this.logger.warn('effect_cleanup')), 60 * 60 * 1000)
-    this.timer.unref()
   }
   onModuleDestroy() { clearInterval(this.timer) }
   private remove(id: string) { return rm(this.directory(id), { recursive: true, force: true }) }
@@ -175,7 +304,10 @@ export class EffectsService {
       this.checks.consume(checkId, owner, job.revisionId, body.confirmed, current.listed, id)
       return new StreamableFile(archive, { type: 'application/zip', disposition: 'attachment; filename="practice-only.zip"' })
     }
-    if (Object.keys(body).length !== 1) throw new BadRequestException()
+    const confirmed = 'confirmed' in body ? body.confirmed : undefined
+    if (Object.keys(body).some(key => key !== 'key' && key !== 'confirmed') ||
+        (confirmed !== undefined && typeof confirmed !== 'boolean')) throw new BadRequestException()
+    if (!listed && confirmed !== true) throw new BadRequestException()
     const selected = job.files.find(file => file.key === body.key)
     if (!selected) throw new NotFoundException()
     let output: Buffer | undefined
@@ -189,8 +321,11 @@ export class EffectsService {
       await this.fail(id)
       throw new ServiceUnavailableException()
     }
-    if (!output || (await this.owned(owner, id)).job.status !== 'succeeded') throw new ConflictException()
-    await authorize()
+    if (!output) throw new ConflictException()
+    if (await authorize() !== owner) throw new ConflictException()
+    const current = await this.owned(owner, id)
+    if (current.job.status !== 'succeeded') throw new ConflictException()
+    if (!current.listed && confirmed !== true) throw new BadRequestException()
     return new StreamableFile(output, { type: 'image/png', disposition: `attachment; filename="${selected.key}.png"` })
   }
 
@@ -245,24 +380,13 @@ export class EffectsService {
   private async generate(job: Job, authorize: () => Promise<string>) {
     const db = this.database.db
     if (job.generator !== generator || job.font !== SAMPLE_FONT.sha256) throw Error('binding')
-    const { context, document, photo, linked } = await this.inputs(job.owner, job.revisionId)
+    const inputs = await this.inputs(job.owner, job.revisionId)
+    const { context, document, linked } = inputs
     await db.update(jobs).set({ status: 'running' }).where(eq(jobs.id, job.id))
     const dir = this.directory(job.id)
     await mkdir(dir, { recursive: true, mode: 0o700 })
-    const stage = async (source: string, digest: string, key: string) => {
-      const bytes = await readFile(source)
-      if (hash(bytes) !== digest) throw Error('source')
-      await writeFile(path.join(dir, key), bytes, { flag: 'wx', mode: 0o600 })
-    }
-    const root = this.settings.catalogDir!
-    await stage(path.join(root, 'products', photo), photo.split('.')[0], 'product')
-    for (const { asset } of linked) await stage(path.join(root, 'private', asset.id), asset.digest, 'asset-' + asset.local)
     const production = job.production && { revision: job.production.revision, generator }
-    await writeFile(path.join(dir, 'input.json'), JSON.stringify({ context, document, production }), { mode: 0o600 })
-    await authorize()
-    // Same local resource budget as the text-output worker.
-    await execute(process.execPath, ['--max-old-space-size=256', path.resolve('apps/worker/dist/effect.js'), dir], { timeout: 30000, maxBuffer: 4096 })
-    for (const key of ['input.json','product', ...linked.map(({ asset }) => 'asset-' + asset.local)]) await rm(path.join(dir, key))
+    await this.render(dir, inputs, { production, authorize })
     const files: Job['files'] = []
     const names = [...context.product.faces.map(face => face.name), '多面总览']
     for (const [index, name] of names.entries()) {
@@ -285,5 +409,24 @@ export class EffectsService {
     await authorize()
     await db.update(jobs).set({ status: 'succeeded', files: job.production ? [] : files, production: job.production })
       .where(and(eq(jobs.id, job.id), eq(jobs.status, 'running')))
+  }
+
+  private async render(dir: string, inputs: Awaited<ReturnType<EffectsService['inputs']>>,
+    options: { thumbnail: true } | { production: { revision: number; generator: string } | null; authorize: () => Promise<string> }) {
+    const { context, document, photo, linked } = inputs
+    const stage = async (source: string, digest: string, key: string) => {
+      const bytes = await readFile(source)
+      if (hash(bytes) !== digest) throw Error('source')
+      await writeFile(path.join(dir, key), bytes, { flag: 'wx', mode: 0o600 })
+    }
+    const root = this.settings.catalogDir!
+    await stage(path.join(root, 'products', photo), photo.split('.')[0], 'product')
+    for (const { asset } of linked) await stage(path.join(root, 'private', asset.id), asset.digest, 'asset-' + asset.local)
+    const mode = 'thumbnail' in options ? { thumbnail: true } : { production: options.production }
+    await writeFile(path.join(dir, 'input.json'), JSON.stringify({ context, document, ...mode }), { mode: 0o600 })
+    if ('authorize' in options) await options.authorize()
+    // Same local resource budget as the text-output worker.
+    await execute(process.execPath, ['--max-old-space-size=256', path.resolve('apps/worker/dist/effect.js'), dir], { timeout: 30000, maxBuffer: 4096 })
+    for (const key of ['input.json','product', ...linked.map(({ asset }) => 'asset-' + asset.local)]) await rm(path.join(dir, key))
   }
 }

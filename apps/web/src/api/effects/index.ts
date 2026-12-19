@@ -31,8 +31,8 @@ export async function createEffect(owner: string, body: EffectRequest) {
 export async function readEffect(owner: string, job: ExportJob) {
   return parse(await request('/v1/exports/' + job.jobId, { headers: headers(owner) }), job.revision, job.jobId)
 }
-export async function getEffect(owner: string, job: ExportJob, key: string) {
-  const bytes = await requestBinary('/v1/exports/' + job.jobId + '/download', { method: 'POST', headers: headers(owner), body: { key } })
+export async function getEffect(owner: string, job: ExportJob, key: string, confirmed = false) {
+  const bytes = await requestBinary('/v1/exports/' + job.jobId + '/download', { method: 'POST', headers: headers(owner), body: { key, confirmed } })
   if (bytes.byteLength < 8 || new DataView(bytes).getUint32(0) !== 0x89504e47) throw Error('invalid png')
   return new Blob([bytes], { type: 'image/png' })
 }
