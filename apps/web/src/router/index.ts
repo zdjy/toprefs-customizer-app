@@ -5,6 +5,12 @@ export const router = createRouter({
   history: createWebHistory(),
   routes: [
     {
+      path: '/admin/:section(designs|products|editing-policies|administrators|limits|operation-records)',
+      name: 'admin',
+      component: () => import('@/views/admin/AdminView.vue'),
+      meta: { title: '管理后台', fullBleed: true },
+    },
+    {
       path: '/',
       name: 'status',
       component: StatusView,
@@ -26,7 +32,7 @@ export const router = createRouter({
       path: '/my-designs',
       name: 'my-designs',
       component: () => import('@/views/MyDesignsView.vue'),
-      meta: { title: '我的设计' },
+      meta: { title: '我的设计', fullBleed: true },
     },
     {
       path: '/my-designs/:designId',

@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { countCharacters, type EditorLayer } from '@toprefs-customizer/design-core'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { countCharacters, textAdjustmentLimits, type TextAdjustment, type EditorLayer } from '@toprefs-customizer/design-core'
 import { useEditorStore } from '@/stores/editor'
 import { Button } from '@/components/ui/button'
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical,
-  Check, ChevronDown, FlipHorizontal2, FlipVertical2, Image, Type,
+  Check, ChevronDown, FlipHorizontal2, FlipVertical2, Image, Minus, Type,
 } from 'lucide-vue-next'
 
 defineProps<{ mobile: boolean }>()
@@ -13,13 +13,42 @@ const emit = defineEmits<{ close: [] }>()
 const advanced = defineModel<boolean>('advanced', { required: true })
 const editor = useEditorStore()
 const draft = ref<EditorLayer>()
-const composing = ref(false)
+onBeforeUnmount(() => { editor.composing = false })
+const adjustments = [
+  { key: 'paragraphSpacingPct', label: '段落间距', unit: '%' },
+  { key: 'letterSpacingPct', label: '文字间距', unit: '%' },
+  { key: 'slantDeg', label: '字体倾斜', unit: '°' },
+] as const
 watch([() => editor.selected, () => editor.resetDraft, () => editor.dragging && editor.preview], () => {
-  const layer = editor.dragging ? editor.preview?.layer ?? editor.selected : editor.selected
+  const layer = editor.dragging || editor.hasDraft ? editor.preview?.layer ?? editor.selected : editor.selected
   draft.value = layer ? { ...layer } : undefined
+  if (draft.value?.kind === 'text') {
+    draft.value.curveDeg ??= 0
+    for (const { key } of adjustments) draft.value[key] ??= 0
+  }
 }, { immediate: true, flush: 'sync' })
-const editing = computed(() => composing.value || editor.hasDraft)
+const editing = computed(() => editor.composing || editor.hasDraft)
 const lastField = ref('')
+function slide(event: Event, key: TextAdjustment): void {
+  const slider = event.target
+  const layer = draft.value
+  if (!(slider instanceof HTMLInputElement) || layer?.kind !== 'text') return
+  lastField.value = key
+  const candidate = { ...layer, [key]: slider.valueAsNumber }
+  if (editor.previewPanel(candidate, 'slider')) draft.value = candidate
+  else slider.value = String(layer[key] ?? 0)
+}
+function finishSlide(): void {
+  const boundaryError = editor.error
+  if (confirm() && boundaryError) editor.error = boundaryError
+}
+function straighten(): void {
+  if (draft.value?.kind !== 'text') return
+  draft.value.curveDeg = 0
+  lastField.value = 'curveDeg'
+  editor.previewPanel({ ...draft.value }, 'typography')
+  confirm()
+}
 const justApplied = ref(false)
 watch(() => editor.appliedRevision, (_, __, onCleanup) => {
   justApplied.value = true
@@ -31,21 +60,28 @@ watch(() => editor.selectedId, () => { justApplied.value = false })
 function input(event: Event): void {
   const field = event.target
   if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return
-  if (!draft.value || composing.value) return
+  if (!draft.value || editor.composing) return
   // Retain the original error location while an unrelated control is edited.
   const previous = editor.draftError && lastField.value !== field.name ? lastField.value : ''
   lastField.value = previous || field.name
-  editor.previewPanel({ ...draft.value })
+  const candidate = { ...draft.value }
+  if (Object.hasOwn(textAdjustmentLimits, field.name)) {
+    editor.previewPanel(candidate, 'typography')
+    draft.value.xMm = candidate.xMm
+    draft.value.yMm = candidate.yMm
+  } else {
+    editor.previewPanel(candidate)
+  }
   if (previous) editor.confirmPanel()
 }
 function finishComposition(event: CompositionEvent): void {
-  composing.value = false
+  editor.composing = false
   if (draft.value?.kind !== 'text' || !(event.target instanceof HTMLTextAreaElement)) return
   draft.value.text = event.target.value
   input(event)
 }
 function confirm(): boolean {
-  return !composing.value && editor.confirmPanel()
+  return editor.confirmPanel()
 }
 function done(): void {
   if (!editing.value || editor.draftError || !confirm()) return
@@ -59,6 +95,17 @@ function finishNumber(event: KeyboardEvent): void {
 }
 function fieldError(name: string): string {
   if (!editor.draftError || lastField.value !== name) return ''
+  if (draft.value?.kind === 'text') {
+    const angle = draft.value.curveDeg ?? 0
+    for (const { key, label, unit } of adjustments) {
+      const value = draft.value[key] ?? 0
+      const { min, max } = textAdjustmentLimits[key]
+      if (!Number.isInteger(value) || value < min || value > max) {
+        return label + '应为 ' + min + unit + ' 至 ' + max + unit + ' 之间的整数。'
+      }
+    }
+    if (!Number.isInteger(angle) || Math.abs(angle) > 180) return '弯曲角度应为 −180 至 180 之间的整数。'
+  }
   if (name === 'fontSizeMm' && draft.value?.kind === 'text') {
     const size = draft.value.fontSizeMm
     if (!Number.isFinite(size) || size < 0.5 || size > 40) return '字号应在 0.5 至 40 mm 之间。'
@@ -93,13 +140,43 @@ function flip(axis: 'flipX' | 'flipY'): void {
         <template v-if="draft.kind === 'text'">
           <label for="layer-text" class="flex flex-col gap-1.5 text-sm">
             <span>文字 <span class="tabular-nums">{{ countCharacters(draft.text) }} / {{ editor.context?.policy.maxCharactersPerLayer }}</span></span>
-            <textarea id="layer-text" v-model="draft.text" name="text" :aria-invalid="!!fieldError('text')" :aria-describedby="fieldError('text') ? 'property-error' : 'text-help'" data-testid="layer-text" rows="3" class="min-h-20 w-full resize-y max-lg:h-16 max-lg:min-h-16 rounded-md border border-input px-3 py-2" @compositionstart="composing = true" @compositionend="finishComposition" />
+            <textarea id="layer-text" v-model="draft.text" name="text" :aria-invalid="!!fieldError('text')" :aria-describedby="fieldError('text') ? 'property-error' : 'text-help'" data-testid="layer-text" rows="3" class="min-h-20 w-full resize-y max-lg:h-16 max-lg:min-h-16 rounded-md border border-input px-3 py-2" @compositionstart="editor.composing = true" @compositionend="finishComposition" />
             <span v-if="fieldError('text')" role="alert" data-testid="editor-error" id="property-error" class="text-xs leading-relaxed text-destructive">{{ fieldError('text') }}</span>
           </label>
           <p id="text-help" class="max-lg:sr-only text-xs leading-relaxed text-muted-foreground">目前支持横排的中英文、数字和标点。超出字数时不会自动截断，请自行删减。</p>
           <div class="flex items-end gap-3">
             <label class="flex min-w-0 flex-1 flex-col gap-1.5 text-xs">字号（mm）<input v-model.number="draft.fontSizeMm" name="fontSizeMm" :aria-invalid="!!fieldError('fontSizeMm')" :aria-describedby="fieldError('fontSizeMm') ? 'property-error' : undefined" aria-label="字号（mm）" type="number" inputmode="decimal" min="0.5" max="40" step="0.5" class="min-h-11 w-full min-w-0 rounded-md border border-input px-3 tabular-nums" /><span v-if="fieldError('fontSizeMm')" role="alert" data-testid="editor-error" id="property-error" class="text-xs leading-relaxed text-destructive">{{ fieldError('fontSizeMm') }}</span></label>
             <label class="flex shrink-0 items-center gap-2 text-xs"><span class="whitespace-nowrap">文字颜色</span><input v-model="draft.color" name="color" :aria-invalid="!!fieldError('color')" :aria-describedby="fieldError('color') ? 'property-error' : undefined" aria-label="文字颜色" type="color" @change="confirm" class="size-11 cursor-pointer rounded-md border border-input bg-card p-1" /><span v-if="fieldError('color')" role="alert" data-testid="editor-error" id="property-error" class="text-xs leading-relaxed text-destructive">{{ fieldError('color') }}</span></label>
+          </div>
+          <div v-for="{ key, label, unit } in adjustments" :key="key" class="grid grid-cols-[auto_1fr_5rem] items-center gap-x-2">
+            <label :for="key" class="text-xs">{{ label }}（{{ unit }}）</label>
+            <input type="range" v-bind="textAdjustmentLimits[key]" step="1" :value="draft[key]"
+              :aria-label="label" :aria-valuetext="(draft[key] ?? 0) + unit"
+              class="h-11 w-full min-w-0 cursor-pointer accent-primary" @input.stop="slide($event, key)" @change="finishSlide" />
+            <input :id="key" v-model.number="draft[key]" type="number" :name="key" v-bind="textAdjustmentLimits[key]" step="1"
+              :aria-invalid="!!fieldError(key)" :aria-describedby="fieldError(key) ? 'property-error' : undefined"
+              class="min-h-11 w-full rounded-md border border-input px-2 text-center tabular-nums" />
+            <span v-if="fieldError(key)" id="property-error" role="alert" data-testid="editor-error" class="col-span-full text-xs text-destructive">{{ fieldError(key) }}</span>
+          </div>
+          <div class="flex flex-col gap-1">
+            <div class="flex items-center gap-2">
+              <label for="curve-degrees" class="mr-auto text-xs">弯曲（度）</label>
+              <input id="curve-degrees" v-model.number="draft.curveDeg" type="number" name="curveDeg"
+                min="-180" max="180" step="1" :aria-invalid="!!fieldError('curveDeg')"
+                :aria-describedby="fieldError('curveDeg') ? 'property-error' : 'curve-help'"
+                class="min-h-11 w-20 rounded-md border border-input px-2 text-center tabular-nums disabled:opacity-50" />
+              <Button type="button" variant="ghost" class="min-h-11 px-2" :disabled="draft.curveDeg === 0" @click="straighten">
+                <Minus aria-hidden="true" />拉直
+              </Button>
+            </div>
+            <div id="curve-help" class="flex items-center gap-3 text-xs text-muted-foreground">
+              <span>下弯</span>
+              <input type="range" min="-180" max="180" step="1" :value="draft.curveDeg" aria-label="文字弯曲"
+                :aria-valuetext="(draft.curveDeg ?? 0) + ' 度'" class="h-11 min-w-0 flex-1 cursor-pointer accent-primary disabled:cursor-default"
+                @input.stop="slide($event, 'curveDeg')" @change="finishSlide" />
+              <span>上拱</span>
+            </div>
+            <span v-if="fieldError('curveDeg')" id="property-error" role="alert" data-testid="editor-error" class="text-xs text-destructive">{{ fieldError('curveDeg') }}</span>
           </div>
         </template>
         <Button v-if="mobile && draft.kind === 'text'" type="button" variant="ghost" class="justify-between px-0" :aria-expanded="advanced" @click="confirm() && (advanced = !advanced)">

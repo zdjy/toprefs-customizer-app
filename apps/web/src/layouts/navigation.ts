@@ -9,5 +9,4 @@ export const mainNavigation: NavigationItem[] = [
   { id: 'products', label: '全部商品', to: '/products' },
   { id: 'designs', label: '我的设计', to: '/my-designs' },
   { id: 'trash', label: '我的回收站' },
-  { id: 'admin', label: '后台' },
 ]

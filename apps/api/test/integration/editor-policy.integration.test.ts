@@ -39,6 +39,33 @@ describe('real API context and shared editor policy', () => {
       expect(await response.json()).toMatchObject({ ok: false })
     }
   })
+  test('弧形文字以完整轮廓校验凹口和贴边，旋转与翻转后重新校验', () => {
+    const document = emptyEditorDocument(context)
+    const text = newTextLayer('curve')
+    if (text.kind !== 'text') throw Error('缺少文字')
+    const layer = { ...text, text: '裁判 08', curveDeg: 100, xMm: 0, yMm: 40 }
+    document.regions[2].layers.push(layer)
+    expect(parseEditorDocument(document, context, font).regions[2].layers[0]).toEqual(layer)
+    layer.xMm = -0.2
+    expect(() => parseEditorDocument(document, context, font)).toThrow(/完整图文超出区域/)
+    Object.assign(layer, { xMm: 10, rotationDeg: 25, flipY: true })
+    expect(parseEditorDocument(document, context, font).regions[2].layers[0]).toEqual(layer)
+    layer.xMm = 39
+    expect(() => parseEditorDocument(document, context, font)).toThrow(/完整图文超出区域/)
+  })
+
+  test('组合排版按实际字形裁定区域，图片拒绝文字属性', () => {
+    const document = emptyEditorDocument(context)
+    const layer = { ...newTextLayer('type'), text: 'AB\n中中', xMm: 8, yMm: 8, curveDeg: -60,
+      slantDeg: -20, paragraphSpacingPct: 10, letterSpacingPct: 20 }
+    document.regions[0].layers.push(layer)
+    expect(parseEditorDocument(document, context, font).regions[0].layers[0]).toEqual(layer)
+    layer.xMm = -1
+    expect(() => parseEditorDocument(document, context, font)).toThrow(/完整图文超出区域/)
+    document.regions[0].layers[0] = Object.assign(image(), { slantDeg: 10 })
+    expect(() => parseEditorDocument(document, context, font)).toThrow()
+  })
+
   test('whole image cannot bridge concave notch even when all four corners are inside', () => {
     const document = emptyEditorDocument(context)
     document.regions[2].layers.push(image())

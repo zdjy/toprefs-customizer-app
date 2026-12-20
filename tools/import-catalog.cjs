@@ -76,9 +76,9 @@ async function run() {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext('tmart-local-import'))`)
       if (!test && !process.argv.includes('--refresh')) {
         const { rows: [state] } = await tx.execute(sql`
-          select (select count(*) from products) as total,
+          select (select count(*) from products where source = 'tmart-local') as total,
             (select count(*) from product_publications p join product_versions v
-              on v.id = p.version and v.product = p.product) as published,
+              on v.id = p.version and v.product = p.product join products i on i.id = p.product where i.source = 'tmart-local') as published,
             exists(select from designs) or exists(select from design_assets)
               or exists(select from product_versions) or exists(select from product_variants)
               or exists(select from editing_contexts) as related`)
@@ -129,8 +129,12 @@ async function run() {
         : snapshot.map(parsed => adaptSnapshot(parsed, originals.find(row => row.id === parsed.id)))
       for (const item of items) {
         const external = item.id
+        const [reserved] = await tx.select({ id: products.id }).from(products)
+          .where(and(eq(products.source, 'practice-draft'), eq(products.external, external)))
+        if (reserved) throw Error('商品编号已由练习商品占用')
         if (item.removed) {
-          await tx.update(products).set({ listed: false }).where(and(eq(products.source, source), eq(products.external, external)))
+          await tx.update(products).set({ listed: false, availabilityRevision: sql`${products.availabilityRevision} + 1` })
+            .where(and(eq(products.source, source), eq(products.external, external), eq(products.listed, true)))
           continue
         }
         const [product] = await tx.insert(products).values({ source, external })
@@ -155,6 +159,9 @@ async function run() {
         await tx.insert(versions).values({ product: product.id, digest: hash, item, templates }).onConflictDoNothing()
         const [version] = await tx.select({ id: versions.id }).from(versions)
           .where(and(eq(versions.product, product.id), eq(versions.digest, hash)))
+        const [previous] = await tx.select({ version: published.version }).from(published).where(eq(published.product, product.id))
+        if (previous?.version === version.id) continue
+        await tx.update(products).set({ availabilityRevision: product.availabilityRevision + 1 }).where(eq(products.id, product.id))
         await tx.insert(published).values({ product: product.id, version: version.id })
           .onConflictDoUpdate({ target: published.product, set: { version: version.id } })
       }

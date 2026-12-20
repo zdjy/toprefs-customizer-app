@@ -74,7 +74,7 @@ async function verifyPdf(bytes: Buffer, region?: { widthMm: number; heightMm: nu
   }
 }
 
-function storedEntries(archive: Buffer): Map<string, Buffer> {
+export function storedEntries(archive: Buffer): Map<string, Buffer> {
   const entries = new Map<string, Buffer>()
   const end = archive.length - 22
   if (end < 0 || archive.readUInt32LE(end) !== 0x06054b50) throw Error('zip_end')

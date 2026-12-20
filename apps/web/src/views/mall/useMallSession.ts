@@ -9,8 +9,8 @@ import { useSessionStore } from '@/stores/session'
  */
 export function useMallSession() {
   const store = useSessionStore()
-  const { state, name, canLogin, busy, message } = storeToRefs(store)
-  const { refresh, login, cancel, notice } = store
+  const { state, name, canLogin, busy, activity, message, hint, tone, failureKind } = storeToRefs(store)
+  const { refresh, login, cancel, notice, clearFeedback } = store
   const feedback = useNotice()
   async function logout() {
     if (busy.value || !name.value) return
@@ -19,5 +19,5 @@ export function useMallSession() {
   }
   onMounted(refresh)
   onBeforeUnmount(cancel)
-  return { state, name, canLogin, busy, message, refresh, logout, login, cancel, notice }
+  return { state, name, canLogin, busy, activity, message, hint, tone, failureKind, refresh, logout, login, cancel, notice, clearFeedback }
 }

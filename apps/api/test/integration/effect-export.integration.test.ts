@@ -37,6 +37,11 @@ test('按保存修订下载整套效果图并核实图层与归属', async () =>
     const text = newTextLayer('sample')
     if (text.kind !== 'text') throw Error('缺少文字')
     text.color = '#ff00ff'
+    text.text = '鼎裁 ABC\n2026'
+    text.curveDeg = -90
+    text.slantDeg = -12
+    text.letterSpacingPct = 5
+    text.paragraphSpacingPct = 20
     document.regions[0].layers.push(text)
     const assetId = randomUUID()
     const png = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#00ff00' } }).png().toBuffer()

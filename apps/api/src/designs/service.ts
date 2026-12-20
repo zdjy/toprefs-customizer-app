@@ -1,3 +1,4 @@
+import { verifyPhotos } from '../catalog/verify-photos'
 import { Logger, BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException, ServiceUnavailableException, StreamableFile } from '@nestjs/common'
 import { and, desc, eq, sql } from 'drizzle-orm'
 import { createHash } from 'node:crypto'
@@ -7,11 +8,14 @@ import sharp from 'sharp'
 import { inspectImageBytes, parseEditorDocument, SAMPLE_FONT, type EditingContext, type EditorDocument } from '@toprefs-customizer/design-core'
 import { API_SETTINGS, type ApiSettings } from '../config/settings'
 import { DatabaseService } from '../database/database.service'
-import { project, LOCAL_SOURCE } from '../catalog/adapter'
+import { catalogSource, PRACTICE_SOURCE, project } from '../catalog/adapter'
 import { contexts, products, published, variants, versions } from '../catalog/tables'
+import { visibleDesign } from './visibility'
 import { assets, designs, references, revisions } from './tables'
 import { EffectsService } from '../effects/service'
 import { identifier } from './identifier'
+import { limits } from '../admin/tables'
+import { currentPolicy } from '../catalog/policy'
 
 const hash = (input: Buffer | string) => createHash('sha256').update(input).digest('hex')
 
@@ -32,7 +36,6 @@ function template(version: typeof versions.$inferSelect, variant: string | null)
   if (!context) throw new NotFoundException()
   return { ...context, product: { ...context.product, productId: version.item.id, name: version.item.name, id: version.id } }
 }
-const designLimit = 100
 const receiptFields = { designId: revisions.design, revision: revisions.revision, operationId: revisions.operation }
 
 @Injectable()
@@ -125,7 +128,9 @@ export class DesignsService {
 
   async bytes(owner: string, local: string) {
     const [row] = await this.database.db.select({ asset: assets }).from(assets)
-      .innerJoin(references, eq(references.asset, assets.id)).where(and(eq(assets.owner, owner), eq(assets.local, local))).limit(1)
+      .innerJoin(references, eq(references.asset, assets.id)).innerJoin(revisions, eq(references.revision, revisions.id))
+      .innerJoin(designs, eq(revisions.design, designs.id))
+      .where(and(eq(assets.owner, owner), eq(assets.local, local), await visibleDesign(this.database.db, this.settings, owner))).limit(1)
     if (!row) throw new NotFoundException()
     const data = await readFile(this.file(row.asset.id))
     if (hash(data) !== row.asset.digest) throw new ServiceUnavailableException()
@@ -134,6 +139,7 @@ export class DesignsService {
 
   async receipt(owner: string, operation: string) {
     const [row] = await this.database.db.select(receiptFields).from(revisions)
+      .innerJoin(designs, and(eq(designs.id, revisions.design), await visibleDesign(this.database.db, this.settings, owner)))
       .where(and(eq(revisions.owner, owner), eq(revisions.operation, operation)))
     if (!row) throw new NotFoundException()
     return row
@@ -142,19 +148,21 @@ export class DesignsService {
   async copyContext(owner: string, id: string) {
     return this.database.db.transaction(async tx => {
       const [source] = await tx.select({ version: contexts.version, variant: contexts.variant,
-        external: variants.external, product: versions.product, listed: products.listed })
+        external: variants.external, origin: products.source, product: versions.product, listed: products.listed })
         .from(designs).innerJoin(contexts, eq(designs.context, contexts.id))
         .innerJoin(versions, eq(versions.id, contexts.version)).innerJoin(products, eq(products.id, versions.product))
         .leftJoin(variants, eq(variants.id, contexts.variant))
-        .where(and(eq(designs.owner, owner), eq(designs.id, id), eq(products.source, LOCAL_SOURCE))).for('share', { of: products })
+        .where(and(eq(designs.owner, owner), eq(designs.id, id), await visibleDesign(tx, this.settings, owner, id), catalogSource(this.settings.practiceAdmin))).for('share', { of: products })
       if (!source) throw new NotFoundException()
       if (!source.listed) throw new GoneException()
       const [current] = await tx.select({ templates: versions.templates }).from(published)
         .innerJoin(versions, eq(published.version, versions.id)).where(eq(published.product, source.product))
-      const policy = current?.templates[source.external ?? 'product']?.policy
-      if (!policy) throw new ConflictException()
+      const fallback = current?.templates[source.external ?? 'product']?.policy ??
+        (current && source.origin === PRACTICE_SOURCE ? Object.values(current.templates)[0]?.policy : undefined)
+      if (!fallback) throw new ConflictException()
+      const policy = this.settings.practiceAdmin ? await currentPolicy(tx, owner, fallback) : fallback
       const [binding] = await tx.insert(contexts).values({ version: source.version, variant: source.variant,
-        copyOwner: owner, policy }).returning({ contextId: contexts.id })
+        copyOwner: owner, copySource: id, policy }).returning({ contextId: contexts.id })
       return { contextId: binding.contextId, policy }
     })
   }
@@ -166,21 +174,37 @@ export class DesignsService {
     if (hash(font) !== SAMPLE_FONT.sha256) throw new ServiceUnavailableException()
     const result = await this.database.db.transaction(async tx => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${owner}))`)
+      const activeDesign = await visibleDesign(tx, this.settings, owner)
       const [old] = await tx.select({ ...receiptFields, digest: revisions.digest }).from(revisions)
         .where(and(eq(revisions.owner, owner), eq(revisions.operation, input.operation)))
       if (old) {
         if (old.digest !== digest) throw new ConflictException()
+        const [available] = await tx.select({ id: designs.id }).from(designs).where(and(eq(designs.id, old.designId), activeDesign))
+        if (!available) throw new NotFoundException()
         return { receipt: { designId: old.designId, revision: old.revision, operationId: old.operationId } }
       }
-      const [binding] = await tx.select({ version: versions, variant: variants.external, listed: products.listed, copyOwner: contexts.copyOwner, policy: contexts.policy }).from(contexts)
+      const [binding] = await tx.select({ version: versions, variant: variants.external, listed: products.listed, copyOwner: contexts.copyOwner, copySource: contexts.copySource, openedFromCatalog: contexts.openedFromCatalog, policy: contexts.policy }).from(contexts)
         .innerJoin(versions, eq(versions.id, contexts.version)).innerJoin(products, eq(products.id, versions.product))
         .leftJoin(variants, and(eq(variants.id, contexts.variant), eq(variants.product, products.id)))
-        .where(and(eq(contexts.id, input.context), eq(products.source, LOCAL_SOURCE),
+        .where(and(eq(contexts.id, input.context), catalogSource(this.settings.practiceAdmin && v2),
           sql`(${contexts.variant} is null or ${variants.id} is not null)`)).for('share', { of: products })
       if (!binding) throw new NotFoundException()
       if (!v2) project(binding.version, false, binding.variant)
       if (!binding.listed) throw new GoneException()
       if (binding.copyOwner && binding.copyOwner !== owner) throw new NotFoundException()
+      // 旧上下文共用 copyOwner。仅当同账号同版本存在受限来源时要求重新选款。
+      if (!id && binding.copyOwner && !binding.openedFromCatalog && !binding.copySource) {
+        const [restricted] = await tx.select({ id: designs.id }).from(designs)
+          .innerJoin(contexts, eq(designs.context, contexts.id))
+          .where(and(eq(designs.owner, owner), eq(contexts.version, binding.version.id), sql`not (${activeDesign})`)).limit(1)
+        if (restricted) throw new ConflictException()
+      }
+      if (!id && binding.copySource) {
+        const [source] = await tx.select({ id: designs.id }).from(designs)
+          .where(and(eq(designs.id, binding.copySource), eq(designs.owner, owner), activeDesign)).for('share')
+        if (!source) throw new NotFoundException()
+      }
+      await verifyPhotos(binding.version, this.settings.catalogDir!)
       const context = template(binding.version, binding.variant)
       if (binding.policy) context.policy = binding.policy
       let document: EditorDocument
@@ -195,20 +219,25 @@ export class DesignsService {
           throw error
         })
         if (hash(bytes) !== asset.digest) throw new NotFoundException()
+        const [linkedDesign] = await tx.select({ available: sql<boolean>`bool_or(${activeDesign})` }).from(references)
+          .innerJoin(revisions, eq(references.revision, revisions.id)).innerJoin(designs, eq(revisions.design, designs.id))
+          .where(eq(references.asset, asset.id))
+        if (linkedDesign.available === false) throw new NotFoundException()
         linked.push(asset.id)
       }
       const revision = input.expected + 1
       let design = id
       if (design) {
-        const [updated] = await tx.update(designs).set({ revision, updated: new Date(), designName: input.designName }).where(and(eq(designs.id, design),
+        const [updated] = await tx.update(designs).set({ revision, updated: new Date(), designName: input.designName }).where(and(activeDesign, eq(designs.id, design),
           eq(designs.owner, owner), eq(designs.revision, input.expected), eq(designs.context, input.context))).returning({ id: designs.id })
         if (!updated) {
-          const [mine] = await tx.select({ id: designs.id }).from(designs).where(and(eq(designs.id, design), eq(designs.owner, owner), eq(designs.context, input.context)))
+          const [mine] = await tx.select({ id: designs.id }).from(designs).where(and(activeDesign, eq(designs.id, design), eq(designs.owner, owner), eq(designs.context, input.context)))
           if (!mine) throw new NotFoundException()
           throw new ConflictException('revision_conflict')
         }
       } else {
         if (input.expected !== 0) throw new BadRequestException()
+        if (this.settings.practiceAdmin) await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtext('practice-limits'), 1)`)
         const { used, limit } = await this.usage(owner, tx)
         if (used >= limit) throw new ConflictException('design_limit')
         const [created] = await tx.insert(designs).values({ owner, context: input.context, revision, designName: input.designName }).onConflictDoNothing().returning()
@@ -228,7 +257,7 @@ export class DesignsService {
   private async thumbnailRevision(owner: string, id: string, revision: number) {
     const [current] = await this.database.db.select({ id: revisions.id }).from(designs)
       .innerJoin(revisions, and(eq(revisions.design, designs.id), eq(revisions.revision, designs.revision), eq(revisions.owner, owner)))
-      .where(and(eq(designs.id, id), eq(designs.owner, owner), eq(designs.revision, revision)))
+      .where(and(eq(designs.id, id), eq(designs.owner, owner), eq(designs.revision, revision), await visibleDesign(this.database.db, this.settings, owner, id)))
     if (!current) throw new NotFoundException()
     return current.id
   }
@@ -252,32 +281,36 @@ export class DesignsService {
 
   async usage(owner: string, db: Pick<DatabaseService['db'], 'select'> = this.database.db) {
     const [total] = await db.select({ used: sql<number>`count(*)::integer` })
-      .from(designs).where(eq(designs.owner, owner))
-    return { used: total.used, limit: designLimit }
+      .from(designs).where(and(eq(designs.owner, owner), eq(designs.status, 'active')))
+    if (!this.settings.practiceAdmin) return { used: total.used, limit: 100 }
+    const configured = await db.select().from(limits).where(sql`${limits.scope} in ('default', ${owner})`)
+    const values = new Map(configured.map(item => [item.scope, item.value]))
+    return { used: total.used, limit: values.get(owner) ?? values.get('default') ?? 100 }
   }
 
   private owned() {
-    return this.database.db.select({ designId: designs.id, revision: designs.revision, updated: designs.updated, designName: designs.designName, policy: contexts.policy,
+    return this.database.db.select({ generation: designs.trashGeneration, designId: designs.id, revision: designs.revision, updated: designs.updated, designName: designs.designName, policy: contexts.policy,
       contextId: contexts.id, variantId: variants.external, version: versions, listed: products.listed })
       .from(designs).innerJoin(contexts, eq(contexts.id, designs.context)).innerJoin(versions, eq(versions.id, contexts.version))
       .leftJoin(variants, and(eq(variants.id, contexts.variant), eq(variants.product, versions.product))).innerJoin(products, eq(products.id, versions.product))
   }
 
   async list(owner: string, v2 = false) {
-    const rows = await this.owned().where(and(eq(products.source, LOCAL_SOURCE), eq(designs.owner, owner))).orderBy(desc(designs.updated), desc(designs.id))
-    return { items: rows.map(({ version, variantId, listed, updated, designId, revision, designName }) => ({
-      ...(v2 ? { designName } : {}),
+    const rows = await this.owned().where(and(catalogSource(this.settings.practiceAdmin && v2), eq(designs.owner, owner), await visibleDesign(this.database.db, this.settings, owner))).orderBy(desc(designs.updated), desc(designs.id))
+    return { items: rows.map(({ version, variantId, listed, updated, designId, revision, generation, designName }) => ({
+      ...(v2 ? { designName } : {}), ...(v2 && this.settings.practiceAdmin ? { generation } : {}),
       product: project(version, v2, variantId), variantId, listed, updated, designId, revision,
     })) }
   }
 
   async detail(owner: string, id: string, v2 = false) {
-    const [row] = await this.owned().where(and(eq(products.source, LOCAL_SOURCE), eq(designs.owner, owner), eq(designs.id, id)))
+    const [row] = await this.owned().where(and(catalogSource(this.settings.practiceAdmin && v2), eq(designs.owner, owner), eq(designs.id, id), await visibleDesign(this.database.db, this.settings, owner, id)))
     if (!row) throw new NotFoundException()
     const [saved] = await this.database.db.select({ document: revisions.document }).from(revisions)
       .where(and(eq(revisions.owner, owner), eq(revisions.design, id), eq(revisions.revision, row.revision)))
     if (!saved) throw new NotFoundException()
-    const { version, policy, designName, ...info } = row
+    const { version, policy, generation, designName, ...info } = row
+    await verifyPhotos(version, this.settings.catalogDir!)
     const context = template(version, row.variantId)
     if (policy) context.policy = policy
     return { ...info, ...(v2 ? { designName } : {}), product: project(version, v2, row.variantId), context, document: saved.document }

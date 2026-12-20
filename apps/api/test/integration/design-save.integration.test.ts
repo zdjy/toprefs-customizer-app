@@ -1,7 +1,7 @@
 import { parseEditingContext } from '@toprefs-customizer/design-core'
 import { randomUUID } from 'node:crypto'
 import { expect, test } from 'vitest'
-import { emptyEditorDocument, objectValue } from '@toprefs-customizer/design-core'
+import { emptyEditorDocument, newTextLayer, objectValue } from '@toprefs-customizer/design-core'
 
 async function responseData(response: Response) {
   expect(response.status).toBe(200)
@@ -28,6 +28,13 @@ test('首次保存重试返回同一回执，覆盖校验预期修订', async ()
     const save = (body: typeof first, id = '') => fetch(base + 'designs' + (id ? '/' + id : ''), {
       method: id ? 'PUT' : 'POST', headers: { ...headers, cookie, 'X-Expected-Account': account }, body: JSON.stringify(body),
     })
+    const invalid = structuredClone(first.document)
+    const text = newTextLayer('invalid-curve')
+    if (text.kind !== 'text') throw Error('缺少文字')
+    for (const adjustment of [{ curveDeg: 181 }, { slantDeg: -31 }, { letterSpacingPct: 10.5 }, { paragraphSpacingPct: 201 }]) {
+      invalid.regions[0].layers = [{ ...text, ...adjustment }]
+      expect((await save({ ...first, operationId: randomUUID(), document: invalid })).status).toBe(400)
+    }
     const created = await save(first)
     expect(created.status).toBe(200)
     const receipt = await responseData(created)

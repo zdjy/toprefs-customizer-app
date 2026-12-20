@@ -42,6 +42,11 @@ test('D10 双端：邮箱登录保存，手机标识登录重开，退出不影�
     })
     await page.goto('/editor/1?variant=2')
     await page.getByTestId('add-text').click()
+    await page.getByTestId('layer-text').fill('队名\n08')
+    await page.getByLabel('段落间距（%）').fill('20')
+    await page.getByLabel('文字间距（%）').fill('5')
+    await page.getByLabel('字体倾斜（°）').fill('-12')
+    await page.getByLabel('弯曲（度）').fill('75')
     await page.getByRole('button', { name: '保存设计' }).click()
     const account = 'demo-a'
     await page.getByLabel('RefOne 账号', { exact: true }).fill(account + '@example.invalid')
@@ -53,6 +58,9 @@ test('D10 双端：邮箱登录保存，手机标识登录重开，退出不影�
     const { designId, revision } = (await saving.json()).data
     expect(revision).toBe(1)
     const originalDocument = saving.request().postDataJSON().document
+    expect(originalDocument.regions[0].layers[0]).toMatchObject({
+      text: '队名\n08', curveDeg: 75, paragraphSpacingPct: 20, letterSpacingPct: 5, slantDeg: -12,
+    })
     await mobile.goto(new URL('/login', page.url()).href)
     await mobile.getByLabel('RefOne 账号', { exact: true }).fill('19900000' + '101')
     await mobile.getByLabel('密码', { exact: true }).fill(account + '-test')

@@ -26,6 +26,9 @@ export function mallImage(item: MallItem, variantId: string | null): string {
   if (/^[a-f0-9]{64}[.]/.test(image)) return '/api/v1/product-images/' + value(image, photo)
   return `/api/v1/mall/images/${value(image, photo)}`
 }
+export function faceUrls(item: MallItem) {
+  return item.faceImages?.map(name => '/api/v1/product-images/' + value(name, photo))
+}
 function count(input: unknown): number | null {
   if (input == null) return null
   if (typeof input !== 'number' || !Number.isSafeInteger(input) || input < 0) throw new Error('库存无效')
@@ -42,12 +45,15 @@ export function product(source: unknown): MallItem {
   const item = objectValue(source)
   const modern = 'designable' in item
   onlyFields(item, ['id','name','image','variants','price','summary','designable','salePrice','stock','category',
-    'categoryId','brand','description','sku','originalPrice','featured'])
+    'categoryId','brand','description','sku','originalPrice','featured','faceImages'])
+  if (item.faceImages !== undefined && (!modern || !Array.isArray(item.faceImages) || !item.faceImages.length ||
+    item.faceImages[0] !== item.image)) throw new Error('商品设计面资料无效')
   const sample = item.image === 'whistle' || item.image === 'shirt'
   if (!Array.isArray(item.variants) || (sample && !item.variants.length)) throw new Error('商品资料无效')
   return {
     id: value(item.id, numeric), name: value(item.name), image: modern && item.image === '' ? '' : sample ? value(item.image) : value(item.image, photo),
     ...(modern ? {
+      faceImages: item.faceImages?.map(name => value(name, /^[a-f0-9]{64}[.]png$/)),
       designable: flag(item.designable), salePrice: item.salePrice === null ? null : value(item.salePrice, price),
       originalPrice: item.originalPrice == null ? null : value(item.originalPrice, price),
       categoryId: item.categoryId == null ? null : value(item.categoryId, numeric),

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { rectanglePoints, type EditorLayer, type Point } from '@toprefs-customizer/design-core'
+import { rectanglePoints, textAdjustmentLimits, type EditorLayer, type Point } from '@toprefs-customizer/design-core'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useEditorStore } from '@/stores/editor'
 import { Button } from '@/components/ui/button'
@@ -37,6 +37,7 @@ interface Gesture {
   handle: string
 }
 let gesture: Gesture | undefined
+const bending = ref(false)
 function midpoint(a: Point, b: Point): Point {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
 }
@@ -44,6 +45,14 @@ function transform(initial: Gesture, pointer: Point): EditorLayer | undefined {
   const { start, handle, corners, scale, layer } = initial
   const dx = pointer.x - start.x
   const dy = pointer.y - start.y
+  if (handle === 'curve' && layer.kind === 'text') {
+    // Project CSS pixels onto the starting local up axis, independently of zoom.
+    const angle = layer.rotationDeg * Math.PI / 180
+    const delta = (dx * Math.sin(angle) - dy * Math.cos(angle)) * (layer.flipY ? -1 : 1)
+    const degrees = Math.round((layer.curveDeg ?? 0) + delta)
+    const { min, max } = textAdjustmentLimits.curveDeg
+    return { ...layer, curveDeg: Math.max(min, Math.min(max, degrees)) }
+  }
   if (!dx && !dy) return layer
   if (handle === 'move') return { ...layer, xMm: layer.xMm + dx / scale, yMm: layer.yMm + dy / scale }
   const center = midpoint(corners[0], corners[2])
@@ -105,13 +114,49 @@ const rotation = computed(() => {
   return candidates.find(p => p.clearance >= rotationRadius + gripRadius)
     ?? candidates.reduce((best, p) => p.clearance > best.clearance ? p : best)
 })
+const bendRadius = 22
+const bendGrip = computed(() => {
+  const host = container.value
+  const points = grips.value
+  const rotate = rotation.value
+  const layer = editor.preview?.layer ?? editor.selected
+  if (!host || !rotate || layer?.kind !== 'text' || props.readonly) return
+  const center = midpoint(points[0], points[2])
+  const clamp = (value: number, size: number) => Math.min(size - bendRadius, Math.max(bendRadius, value))
+  const candidates = [2, 1, 3, 0].map(index => {
+    const next = (index + 1) % 4
+    const anchor = midpoint(corners.value[index], corners.value[next])
+    const edge = midpoint(points[index], points[next])
+    const dx = edge.x - center.x
+    const dy = edge.y - center.y
+    // A rotated square target can extend its half-diagonal towards a corner grip.
+    const offset = (Math.SQRT2 * bendRadius + gripRadius + 4) / Math.hypot(dx, dy)
+    const x = clamp(edge.x + dx * offset, host.clientWidth)
+    const y = clamp(edge.y + dy * offset, host.clientHeight)
+    // Check the distance from each circular control to the square touch target.
+    const clearance = Math.min(...[center, ...points, rotate].map(p => {
+      const gapX = Math.max(0, Math.abs(p.x - x) - bendRadius)
+      const gapY = Math.max(0, Math.abs(p.y - y) - bendRadius)
+      return Math.hypot(gapX, gapY) - (p === rotate ? rotationRadius : gripRadius)
+    }))
+    return { x, y, anchor, clearance }
+  })
+  const grip = candidates.find(p => p.clearance >= 0)
+    ?? candidates.reduce((best, p) => p.clearance > best.clearance ? p : best)
+  const degrees = layer.curveDeg ?? 0
+  return { ...grip, label: (degrees > 0 ? '+' : '') + degrees + '°',
+    labelX: Math.max(32, Math.min(host.clientWidth - 32, grip.x)),
+    labelY: grip.y >= 58 ? grip.y - 35 : grip.y + 35 }
+})
 function local(event: PointerEvent): Point {
   const box = container.value!.getBoundingClientRect()
   return { x: event.clientX - box.left, y: event.clientY - box.top }
 }
 function cancel(): void {
   gesture = undefined
-  editor.discardPreview()
+  if (bending.value) editor.error = ''
+  bending.value = false
+  if (!editor.readOnly) editor.discardPreview()
 }
 function escape(event: KeyboardEvent): void {
   if (event.key !== 'Escape' || event.isComposing || props.readonly) return
@@ -137,6 +182,7 @@ function pointerDown(event: PointerEvent): void {
   if (!grip) editor.select(adapter.hit(start))
   if (!editor.selected) return
   gesture = { pointerId: event.pointerId, layer: editor.selected, start, corners: corners.value, scale: adapter.scale, handle: grip ?? 'move' }
+  bending.value = grip === 'curve'
   editor.dragging = true
 }
 function pointerMove(event: PointerEvent): void {
@@ -149,14 +195,15 @@ function pointerMove(event: PointerEvent): void {
   }
   if (!gesture || gesture.pointerId !== event.pointerId || !editor.dragging) return
   const layer = transform(gesture, point)
-  if (layer) editor.previewDrag(layer)
+  if (layer) editor.previewDrag(layer, bending.value)
 }
 function pointerUp(event: PointerEvent): void {
   if (!pointers.delete(event.pointerId)) return
   if (pointers.size < 2) pinchDistance = 0
   if (gesture?.pointerId !== event.pointerId) return
   if (event.type === 'pointerup') {
-    editor.finishDrag()
+    editor.finishDrag(bending.value)
+    bending.value = false
     // 面板会改变画布大小，等手势结束再展开。
     emit('pick')
   } else cancel()
@@ -173,7 +220,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', escape)
-  cancel()
+  if (gesture) cancel()
   observer?.disconnect()
   adapter?.destroy()
   pointers.clear()
@@ -196,6 +243,21 @@ onBeforeUnmount(() => {
           <line :x1="rotation.anchor.x" :y1="rotation.anchor.y" :x2="rotation.x" :y2="rotation.y" class="stroke-card" stroke-width="4" />
           <polygon :points="outline" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" />
           <line :x1="rotation.anchor.x" :y1="rotation.anchor.y" :x2="rotation.x" :y2="rotation.y" stroke="currentColor" stroke-width="1.5" />
+          <g v-if="bendGrip">
+            <line :x1="bendGrip.anchor.x" :y1="bendGrip.anchor.y" :x2="bendGrip.x" :y2="bendGrip.y" class="stroke-card" stroke-width="4" />
+            <line :x1="bendGrip.anchor.x" :y1="bendGrip.anchor.y" :x2="bendGrip.x" :y2="bendGrip.y" stroke="currentColor" stroke-width="1.5" />
+            <g :transform="'translate(' + bendGrip.x + ' ' + bendGrip.y + ')'" data-grip="curve" data-testid="handle-curve" class="pointer-events-auto cursor-ns-resize">
+              <title>拖动调整文字弯曲</title>
+              <rect x="-22" y="-22" width="44" height="44" fill="transparent" />
+              <circle r="12" class="fill-card" stroke="currentColor" stroke-width="1.5" />
+              <path d="M-7 3 Q0 -9 7 3" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" />
+              <circle cy="-3" r="2.5" fill="currentColor" />
+            </g>
+            <g v-if="bending" :transform="'translate(' + bendGrip.labelX + ' ' + bendGrip.labelY + ')'">
+              <rect x="-28" y="-12" width="56" height="24" rx="6" fill="currentColor" />
+              <text text-anchor="middle" y="4" class="fill-card text-xs font-medium tabular-nums" data-testid="curve-angle">{{ bendGrip.label }}</text>
+            </g>
+          </g>
           <g v-for="(corner, index) in grips" :key="index" :transform="'translate(' + corner.x + ' ' + corner.y + ')'"
              :data-grip="index" :data-testid="'handle-' + index" class="pointer-events-auto" :class="index % 2 ? 'cursor-nesw-resize' : 'cursor-nwse-resize'">
             <circle :r="gripRadius" fill="transparent" />

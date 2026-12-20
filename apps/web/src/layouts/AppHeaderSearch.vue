@@ -12,6 +12,10 @@ const query = ref('')
 const focused = ref(false)
 
 function sync(): void {
+  if (route.path !== '/products') {
+    query.value = ''
+    return
+  }
   const id = route.query.id
   const q = route.query.q
   query.value = typeof id === 'string' ? id : typeof q === 'string' ? q : ''
@@ -31,10 +35,9 @@ function submit(): void {
 }
 </script>
 <template>
-  <form 
-    role="search" 
+  <form
+    role="search"
     class="group relative flex min-w-0 items-center transition-all duration-200"
-    :class="focused && 'ring-2 ring-ring/20 rounded-lg'"
     @submit.prevent="submit"
   >
     <div v-if="autofocus" class="pointer-events-none absolute left-3 flex items-center">
@@ -46,7 +49,7 @@ function submit(): void {
       aria-label="商品名称或编号"
       placeholder="搜索商品..."
       maxlength="60"
-      class="h-10 w-full rounded-lg border border-input bg-background/50 px-3 text-[13px] placeholder:text-muted-foreground/60 transition-all duration-200 hover:border-input/80 focus:border-ring focus:bg-background focus:outline-none focus:ring-2 focus:ring-ring/20"
+      class="h-10 w-full rounded-lg border border-input bg-card px-3 text-[13px] text-foreground placeholder:text-muted-foreground transition-colors duration-200 hover:border-foreground focus:border-foreground"
       :class="autofocus ? 'pl-9' : 'pr-11'"
       @focus="focused = true"
       @blur="focused = false"

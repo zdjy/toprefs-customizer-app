@@ -76,7 +76,14 @@ test('制版检查按原件和实际尺寸分级并隔离账号', async () => {
       document.regions[0].layers.push({ kind: 'image', id: 'logo-' + pixels, assetId, xMm: 10, yMm: 10, widthMm: 25.4,
         heightMm: 25.4, rotationDeg: 90, flipX: true, flipY: false, opacity: 1 })
     }
-    document.regions[1].layers.push(newTextLayer('sample'))
+    const curved = newTextLayer('sample')
+    if (curved.kind !== 'text') throw Error('缺少文字')
+    curved.curveDeg = 90
+    curved.text = '中中中中中\n2026'
+    curved.letterSpacingPct = 5
+    curved.paragraphSpacingPct = 20
+    curved.slantDeg = 12
+    document.regions[1].layers.push(curved)
     const save = { document, operationId: randomUUID(), expectedRevision: 0, contextId: opened.contextId }
     const { designId } = await data(await call('v2/designs', owner, save))
     const route = 'v1/designs/' + designId + '/export-checks'
@@ -140,6 +147,18 @@ test('制版检查按原件和实际尺寸分级并隔离账号', async () => {
     const entries = unzipSync(zip)
     const digest = (data: Uint8Array) => createHash('sha256').update(data).digest('hex')
     const context = parseEditingContext(opened.context)
+    const regionKeys = context.product.faces.flatMap((face, i) => face.regions.map((_, j) => 'regions/face-' + i + '-' + j))
+    const textPdf = Buffer.from(entries[regionKeys[1] + '.pdf']).toString('latin1')
+    const matrices = textPdf.split('\n').filter(line => line.endsWith(' cm')).slice(2)
+    expect(matrices).toHaveLength(9)
+    const center = matrices[2].split(' ').map(Number)
+    expect(center[2] / center[0]).toBeCloseTo(Math.tan(12 * Math.PI / 180), 3)
+    expect(Number(matrices[5].split(' ')[1])).toBeLessThan(0)
+    expect(Number(matrices[8].split(' ')[1])).toBeGreaterThan(0)
+    expect(Number(matrices[0].split(' ')[1])).toBeLessThan(0)
+    expect(Number(matrices[4].split(' ')[1])).toBeGreaterThan(0)
+    const ink = await sharp(entries[regionKeys[1] + '.png']).trim().toBuffer({ resolveWithObject: true })
+    expect(ink.info.height).toBeGreaterThan(2 * curved.fontSizeMm * 300 / 25.4)
     const effects = ['face-0', 'face-1', 'overview'].map(key => ({ key, digest: digest(entries['effects/' + key + '.png']) }))
     const assets = originals.map((original, index) => {
       const layer = document.regions[0].layers[index]

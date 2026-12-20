@@ -1,16 +1,35 @@
 import { computed, markRaw, ref, shallowRef, watch } from 'vue'
 import { defineStore } from 'pinia'
-import { assertLayerWithin, countCharacters, DesignHistory, emptyEditorDocument, layerGeometry, newTextLayer, parseEditorDocument, type Alignment, type EditAction, type EditingContext, type EditorDocument, type EditorLayer } from '@toprefs-customizer/design-core'
+import { assertLayerWithin, editingLimitIssues, DesignHistory, emptyEditorDocument, layerGeometry, newTextLayer, parseEditorDocument, type Alignment, type EditAction, type EditingContext, type EditorDocument, type EditorLayer } from '@toprefs-customizer/design-core'
 import { fetchEditingContext, fetchEditorFont } from '@/api/products'
 import { readPreview, type PreviewAsset } from '@/views/editor/image-preview'
 
 import { identity, persist, upload, type Snapshot } from '@/api/designs'
 import { ApiRequestError } from '@/api/client'
-import { detail, openMall, mallError, mallImage } from '@/api/mall'
+import type { MallItem, ProductAvailability } from '@toprefs-customizer/contracts'
+import { availability, subscribe } from '@/api/mall/availability'
+import { openMall, mallError, mallImage, faceUrls } from '@/api/mall'
 import { copyContext, listDesigns, loadSavedDesign } from '@/api/designs/library'
 export const useEditorStore = defineStore('editor', () => {
+  // RouterView remounts for each fullPath. Only the matching navigation may consume a prepared canvas.
+  const handoff = shallowRef<{ path: string; apply: () => void }>()
   const selection = ref('')
-  const productArt = shallowRef<{ image: 'shirt' | 'whistle' | HTMLImageElement; baseColor?: string }>()
+  const defaultArt = shallowRef<{ image: 'shirt' | 'whistle' | HTMLImageElement; baseColor?: string }>()
+  const faceArt = shallowRef<HTMLImageElement[]>([])
+  const productArt = computed(() => {
+    const index = context.value?.product.faces.findIndex(face => face.regions.some(row => row.id === regionId.value))
+    const image = faceArt.value[index ?? 0]
+    return image ? { image, baseColor: defaultArt.value?.baseColor } : defaultArt.value
+  })
+  async function loadPhotos(urls: string[], faces: number) {
+    if (urls.length !== 1 && urls.length !== faces) throw new Error('设计面底图不完整')
+    return Promise.all(urls.map(async url => {
+      const image = new Image()
+      image.src = url
+      await image.decode().catch(() => { throw new Error('商品底图缺失或损坏，请联系管理员恢复原图后重试') })
+      return image
+    }))
+  }
   const context = shallowRef<EditingContext>()
   const font = shallowRef<Uint8Array>()
   const history = shallowRef<DesignHistory>()
@@ -44,28 +63,8 @@ export const useEditorStore = defineStore('editor', () => {
   const layers = computed(() => document.value?.regions.find(value => value.regionId === regionId.value)?.layers ?? [])
   const selected = computed(() => layers.value.find(layer => layer.id === selectedId.value))
   const copyLimitIssues = computed(() => {
-    const issues: { regionId: string; layerId: string | null; label: string; message: string }[] = []
-    if (!copyDraft.value || !context.value || !document.value) return issues
-    const policy = context.value.policy
-    for (const face of context.value.product.faces) {
-      for (const area of face.regions) {
-        const contents = document.value.regions.find(item => item.regionId === area.id)?.layers ?? []
-        const label = `${face.name} · ${area.name}`
-        if (contents.length > policy.maxLayersPerRegion) {
-          issues.push({ regionId: area.id, layerId: null, label,
-            message: `图层 ${contents.length} / ${policy.maxLayersPerRegion}，请减少 ${contents.length - policy.maxLayersPerRegion} 层` })
-        }
-        contents.forEach((layer, index) => {
-          if (layer.kind !== 'text') return
-          const characters = countCharacters(layer.text)
-          if (characters > policy.maxCharactersPerLayer) {
-            issues.push({ regionId: area.id, layerId: layer.id, label: `${label} · 文字图层 ${index + 1}`,
-              message: `文字 ${characters} / ${policy.maxCharactersPerLayer} 字，请删减 ${characters - policy.maxCharactersPerLayer} 字` })
-          }
-        })
-      }
-    }
-    return issues
+    if (!copyDraft.value || !context.value || !document.value) return []
+    return editingLimitIssues(context.value, document.value)
   })
   watch(() => copyLimitIssues.value.length, (remaining, previous) => {
     if (!copyDraft.value) return
@@ -83,6 +82,7 @@ export const useEditorStore = defineStore('editor', () => {
     return item ? geometries.value.map(original => original.layer.id === item.layer.id ? item : original) : geometries.value
   })
   const dragging = ref(false)
+  const composing = ref(false)
   const resetDraft = ref(0)
   const pending = shallowRef<EditorLayer>()
   const hasDraft = computed(() => !!pending.value)
@@ -102,6 +102,7 @@ export const useEditorStore = defineStore('editor', () => {
     for (const [id, asset] of assets) if (!references.has(id)) { asset.image.close(); assets.delete(id) }
   }
   function dispose(): void {
+    composing.value = false
     discardPreview()
     generation += 1
     contextId.value = designId.value = owner.value = saveMessage.value = ''
@@ -111,13 +112,15 @@ export const useEditorStore = defineStore('editor', () => {
     designName.value = savedName.value = ''
     unresolved = undefined
     retryOriginal = false
-    checkingListing.value = readOnly.value = saving.value = false
+    listingRevision = -1
+    listingUnknown.value = checkingListing.value = readOnly.value = saving.value = false
     history.value = undefined
     objectNumbers.clear()
     nextObjectNumber = 1
     font.value = undefined
     selection.value = ''
-    productArt.value = undefined
+    defaultArt.value = undefined
+    faceArt.value = []
     context.value = undefined
     selectedId.value = ''
     regionId.value = ''
@@ -126,43 +129,69 @@ export const useEditorStore = defineStore('editor', () => {
     error.value = ''
     releaseUnused()
   }
+  function photoUrls(item: MallItem, variant: string | null) {
+    return faceUrls(item) ?? [mallImage(item, variant)]
+  }
+  async function preloadProduct(item: MallItem, variant: string | null) {
+    const urls = photoUrls(item, variant)
+    const [bytes, images] = await Promise.all([fetchEditorFont(), loadPhotos(urls, urls.length)])
+    return { bytes, images, urls }
+  }
+  async function prepareProduct(productId: string, variant?: string | null, preload?: Awaited<ReturnType<typeof preloadProduct>>) {
+    const [result, bytes] = await Promise.all([
+      variant !== undefined ? openMall(productId, variant).catch(cause => { throw new Error(mallError(cause)) }) : fetchEditingContext(productId),
+      preload?.bytes ?? fetchEditorFont(),
+    ])
+    const nextContext = 'context' in result ? result.context : result
+    let art: typeof defaultArt.value = undefined
+    let images: HTMLImageElement[] = []
+    let label = ''
+    if ('context' in result) {
+      const choice = result.product.variants.find(v => v.id === result.variantId)
+      const kind = result.product.image
+      if (kind === 'shirt' || kind === 'whistle') {
+        const baseColor = kind === 'whistle' ? '#171717' : choice?.label.startsWith('红色') ? '#c7000b' : '#2259ad'
+        art = { image: kind, baseColor }
+        if (!nextContext.product.palette.includes(baseColor)) nextContext.product.palette.push(baseColor)
+      } else {
+        const urls = photoUrls(result.product, result.variantId)
+        const faces = nextContext.product.faces.length
+        if (preload && (urls.length !== preload.urls.length || urls.some((url, i) => url !== preload.urls[i]) ||
+          (urls.length !== 1 && urls.length !== faces))) throw Error('商品底图已变化，请重新选款。')
+        images = preload?.images ?? await loadPhotos(urls, faces)
+        art = { image: images[0], baseColor: result.product.faceImages ? nextContext.product.palette[0] : undefined }
+      }
+      label = [result.product.name, result.product.id, choice?.label].filter(Boolean).join(' · ')
+    }
+    const initial = emptyEditorDocument(nextContext)
+    if (art?.baseColor) initial.color = art.baseColor
+    const nextHistory = markRaw(new DesignHistory(initial))
+    const firstRegion = nextContext.product.faces[0].regions[0].id
+    return {
+      version: nextContext.product.id,
+      apply() {
+        dispose()
+        contextId.value = 'context' in result ? result.contextId ?? '' : ''
+        faceArt.value = images
+        defaultArt.value = art
+        selection.value = label
+        designName.value = savedName.value = nextContext.product.name.slice(0, 180)
+        context.value = nextContext
+        font.value = bytes
+        savedDocument.value = initial
+        history.value = nextHistory
+        regionId.value = firstRegion
+        revision.value += 1
+        busy.value = false
+      },
+    }
+  }
   async function open(productId: string, variant?: string | null): Promise<void> {
-    dispose()
-    const expected = generation
+    const expected = ++generation
     busy.value = true
     try {
-      const [result, bytes] = await Promise.all([
-        variant !== undefined ? openMall(productId, variant).catch(cause => { throw new Error(mallError(cause)) }) : fetchEditingContext(productId),
-        fetchEditorFont(),
-      ])
-      const nextContext = 'context' in result ? result.context : result
-      if (expected !== generation) return
-      if ('context' in result) {
-        contextId.value = result.contextId ?? ''
-        const choice = result.product.variants.find(v => v.id === result.variantId)
-        const kind = result.product.image
-        if (kind === 'shirt' || kind === 'whistle') {
-          const baseColor = kind === 'whistle' ? '#171717' : choice?.label.startsWith('红色') ? '#c7000b' : '#2259ad'
-          productArt.value = { image: kind, baseColor }
-          if (!nextContext.product.palette.includes(baseColor)) nextContext.product.palette.push(baseColor)
-        } else {
-          const image = new Image()
-          image.src = mallImage(result.product, result.variantId)
-          await image.decode().catch(() => { throw new Error('商品图片加载失败，请重试') })
-          if (expected !== generation) return
-          productArt.value = { image }
-        }
-        selection.value = [result.product.name, result.product.id, choice?.label].filter(Boolean).join(' · ')
-      }
-      designName.value = savedName.value = nextContext.product.name.slice(0, 180)
-      context.value = nextContext
-      font.value = bytes
-      const initial = emptyEditorDocument(nextContext)
-      if (productArt.value?.baseColor) initial.color = productArt.value.baseColor
-      savedDocument.value = initial
-      history.value = markRaw(new DesignHistory(initial))
-      regionId.value = nextContext.product.faces[0].regions[0].id
-      revision.value += 1
+      const prepared = await prepareProduct(productId, variant)
+      if (expected === generation) prepared.apply()
     } catch (cause: unknown) { if (expected === generation) fail(cause) }
     finally { if (expected === generation) busy.value = false }
   }
@@ -174,14 +203,13 @@ export const useEditorStore = defineStore('editor', () => {
       const [result, bytes] = await Promise.all([loadSavedDesign(id, expectedOwner), fetchEditorFont()])
       const parsed = parseEditorDocument(result.document, result.context, bytes)
       const restored = new DesignHistory(parsed)
-      const image = new Image()
-      image.src = result.image
-      await image.decode()
+      const images = await loadPhotos(result.faceImages ?? [result.image], result.context.product.faces.length)
       for (const assetId of restored.assetIds()) {
         if (!active() || generation !== token) return
         const file = await result.original(assetId)
         staged.set(assetId, await readPreview(file))
       }
+      if (copy && !(await availability(result.context.product.productId)).listed) throw new Error('商品已下架，无法复制')
       const binding = copy ? await copyContext(id, expectedOwner, result.context.product) : undefined
       if (await identity() !== expectedOwner) throw new Error('请核对当前账号')
       if (!active() || generation !== token) return
@@ -196,7 +224,8 @@ export const useEditorStore = defineStore('editor', () => {
       context.value = result.context
       selection.value = [result.name, result.context.product.productId, result.label].filter(Boolean).join(' · ')
       font.value = bytes
-      productArt.value = { image }
+      faceArt.value = images
+      defaultArt.value = { image: images[0], baseColor: result.faceImages ? result.context.product.palette[0] : undefined }
       for (const [assetId, asset] of staged) assets.set(assetId, asset)
       staged.clear()
       savedDocument.value = parsed
@@ -234,14 +263,16 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   async function forkConflict() {
-    if (!context.value || !conflict.value || saving.value || !confirmPanel()) return
+    if (!context.value || !conflict.value || saving.value || readOnly.value || !confirmPanel()) return
     const token = generation
     saving.value = true
     try {
+      if (!await checkListing() || generation !== token) return
       const binding = await copyContext(designId.value, owner.value, context.value.product)
       if (await identity() !== owner.value) throw new Error('账号变更')
-      if (token === generation && conflict.value) startCopy(binding)
-    } catch {
+      if (token === generation && conflict.value && !readOnly.value) startCopy(binding)
+    } catch (cause) {
+      if (token === generation && cause instanceof ApiRequestError && cause.status === 410) return markUnavailable()
       if (token === generation) saveMessage.value = '未能另存，请核对原账号和商品状态。当前修改已保留。'
     } finally {
       if (token === generation) saving.value = false
@@ -256,23 +287,75 @@ export const useEditorStore = defineStore('editor', () => {
   }
 
   const checkingListing = ref(false)
-  async function checkListing(): Promise<void> {
-    if (!readOnly.value || !context.value || checkingListing.value) return
-    const token = generation
-    checkingListing.value = true
-    try {
-      // Only use the current product for availability. The canvas stays bound to its original version.
-      await detail(context.value.product.productId)
-      if (token !== generation) return
+  const listingUnknown = ref(false)
+  let listingRevision = -1
+  let listingEpoch = 0
+  let queryNumber = 0
+
+  function markUnavailable() {
+    listingEpoch += 1
+    readOnly.value = true
+    listingUnknown.value = false
+    if (dragging.value && preview.value) pending.value = preview.value.layer
+    dragging.value = false
+    saveMessage.value = saved.value ? '商品已下架，仅可查看和导出已保存版本' : '商品已下架，尚无已保存版本可下载'
+  }
+  function receiveListing(state: ProductAvailability) {
+    if (state.productId !== context.value?.product.productId || state.availabilityRevision < listingRevision) return
+    listingRevision = state.availabilityRevision
+    listingUnknown.value = false
+    if (!state.listed) {
+      if (!readOnly.value) markUnavailable()
+    } else if (readOnly.value) {
       readOnly.value = false
       saveMessage.value = '商品已重新上架，可继续编辑'
-    } catch (cause) {
-      if (token === generation) saveMessage.value = cause instanceof ApiRequestError && cause.status === 410
-        ? '商品仍未上架，仅可查看' : '未能确认上架状态，请重试'
-    } finally {
-      if (token === generation) checkingListing.value = false
     }
   }
+  async function checkListing(): Promise<boolean> {
+    if (!context.value || !contextId.value) return false
+    const token = generation
+    const epoch = listingEpoch
+    const query = ++queryNumber
+    checkingListing.value = true
+    try {
+      const state = await availability(context.value.product.productId)
+      if (token !== generation || epoch !== listingEpoch) return false
+      receiveListing(state)
+      return !readOnly.value && !listingUnknown.value
+    } catch {
+      if (token === generation && epoch === listingEpoch && query === queryNumber) listingUnknown.value = true
+      return false
+    } finally {
+      if (token === generation && query === queryNumber) checkingListing.value = false
+    }
+  }
+  watch([contextId, context], ([binding, current], _, cleanup) => {
+    if (!binding || !current) return
+    const token = generation
+    const disconnected = () => {
+      if (token !== generation) return
+      listingEpoch += 1
+      listingUnknown.value = true
+    }
+    const stop = subscribe(current.product.productId, state => {
+      if (token !== generation || state.availabilityRevision < listingRevision) return
+      if (readOnly.value && state.listed) {
+        void checkListing()
+        return
+      }
+      receiveListing(state)
+    }, disconnected)
+    const refresh = () => { void checkListing() }
+    window.addEventListener('offline', disconnected)
+    window.addEventListener('online', refresh)
+    window.addEventListener('focus', refresh)
+    cleanup(() => {
+      stop()
+      window.removeEventListener('offline', disconnected)
+      window.removeEventListener('online', refresh)
+      window.removeEventListener('focus', refresh)
+    })
+  })
   async function save(): Promise<boolean> {
     if (!contextId.value || !document.value || readOnly.value || saving.value || !confirmPanel()) return false
     const expected = generation
@@ -315,11 +398,12 @@ export const useEditorStore = defineStore('editor', () => {
       if (!account) { saveMessage.value = '请登录后保存'; return true }
       if (owner.value && account !== owner.value) { saveMessage.value = '请重新登录原账号'; return false }
       owner.value = account
+      if (!lookup && (!await checkListing() || generation !== expected)) return false
       for (const [id, file] of files) {
         if (generation !== expected) return false
         await upload(account, id, file)
       }
-      if (generation !== expected) return false
+      if (generation !== expected || (!lookup && (readOnly.value || listingUnknown.value))) return false
       unresolved = snapshot
       retryOriginal = false
       const receipt = await persist(account, designId.value, snapshot, lookup)
@@ -340,6 +424,11 @@ export const useEditorStore = defineStore('editor', () => {
     } catch (cause) {
       if (expected !== generation) return false
       const status = cause instanceof ApiRequestError ? cause.status : null
+      if (cause instanceof ApiRequestError && cause.reason === 'product_image_missing') {
+        unresolved = undefined
+        saveMessage.value = '商品底图缺失或损坏，请联系管理员恢复原图后再保存'
+        return false
+      }
       if (unresolved && !lookup && status === 404) {
         unresolved = undefined
         saveMessage.value = '保存所需资源缺失，未保存。再次保存将重新上传当前图片。'
@@ -348,7 +437,7 @@ export const useEditorStore = defineStore('editor', () => {
       if (!lookup && (status === 400 || status === 409 || status === 410 || status === 422)) {
         unresolved = undefined
       }
-      if (status === 410) readOnly.value = true
+      if (status === 410) markUnavailable()
       if (cause instanceof ApiRequestError && cause.reason === 'revision_conflict') {
         conflict.value = true
         saveMessage.value = '其他窗口已保存更新，本地修改已保留'
@@ -368,7 +457,7 @@ export const useEditorStore = defineStore('editor', () => {
       saveMessage.value = '请先手动保存副本再下载'
       return
     }
-    if (conflict.value) {
+    if (conflict.value && !readOnly.value) {
       saveMessage.value = '请先处理保存冲突，再下载'
       return
     }
@@ -527,24 +616,38 @@ export const useEditorStore = defineStore('editor', () => {
     dragging.value = false
     resetDraft.value += 1
   }
-  function previewPanel(layer: EditorLayer): void {
-    if (dragging.value || !font.value || !context.value || layer.id !== selectedId.value) return
+  function centerTypography(layer: EditorLayer): void {
+    if (!font.value || layer.kind !== 'text' || selected.value?.kind !== 'text') return
+    // Anchor each tick to the committed box to avoid drift during a drag.
+    const original = geometries.value.find(item => item.layer.id === layer.id)!.geometry
+    const updated = layerGeometry(layer, font.value)
+    layer.xMm = selected.value.xMm + (original.widthMm - updated.widthMm) / 2
+    layer.yMm = selected.value.yMm + (original.heightMm - updated.heightMm) / 2
+  }
+  function previewPanel(layer: EditorLayer, source: 'field' | 'typography' | 'slider' = 'field'): boolean {
+    if (readOnly.value || dragging.value || !font.value || !context.value || layer.id !== selectedId.value) return false
     if (draftError.value) error.value = ''
     draftError.value = ''
-    pending.value = layer
     // Validate a single layer with the document parser, without reparsing unrelated layers.
     const sample = emptyEditorDocument(context.value)
     const index = sample.regions.findIndex(item => item.regionId === regionId.value)
     sample.regions[index].layers.push(layer)
     try {
+      if (source !== 'field') centerTypography(layer)
       const parsed = parseEditorDocument(sample, context.value, font.value)
       const candidate = parsed.regions[index].layers[0]
+      pending.value = candidate
       preview.value = { layer: candidate, geometry: layerGeometry(candidate, font.value) }
-    } catch {
-      // A partial number keeps the last valid preview. Confirmation reports the actual error.
+      if (source === 'slider') error.value = ''
+      return true
+    } catch (cause) {
+      if (source === 'slider') fail(cause)
+      else pending.value = layer
+      return false
     }
   }
   function confirmPanel(): boolean {
+    if (composing.value) return false
     const layer = pending.value
     if (!layer) return true
     const before = document.value
@@ -556,20 +659,28 @@ export const useEditorStore = defineStore('editor', () => {
     if (before !== document.value) appliedRevision.value += 1
     return true
   }
-  function previewDrag(layer: EditorLayer): void {
+  function previewDrag(layer: EditorLayer, bending = false): void {
     if (!dragging.value || !region.value || !font.value || layer.id !== selectedId.value) return
     // Match the font size and bitmap limits of the shared document parser.
     if (layer.kind === 'text' && (layer.fontSizeMm < 0.5 || layer.fontSizeMm > 40)) return
     if (layer.kind === 'image' && (layer.widthMm > 200 || layer.heightMm > 200)) return
     try {
+      if (bending) centerTypography(layer)
       preview.value = { layer, geometry: assertLayerWithin(layer, region.value, font.value) }
-    } catch {
-      // Keep the last legal pointer position without resizing the viewport with an alert.
+      if (bending) error.value = ''
+    } catch (cause) {
+      // Keep the last legal pointer position when the proposed outline leaves the region.
+      if (bending) fail(cause)
     }
   }
-  function finishDrag(): void {
+  function finishDrag(bending = false): void {
+    if (readOnly.value) return
     const layer = preview.value?.layer
-    if (dragging.value && layer && replace(layer)) return
+    const boundaryError = bending && error.value
+    if (dragging.value && layer && replace(layer)) {
+      if (boundaryError) error.value = boundaryError
+      return
+    }
     discardPreview()
   }
   function travel(direction: 'undo' | 'redo'): void {
@@ -585,5 +696,5 @@ export const useEditorStore = defineStore('editor', () => {
   function chooseColor(value: string): void {
     if (confirmPanel()) commit({ kind: 'color' }, next => { next.color = value })
   }
-  return { copyLimitIssues, locateCopyIssue, designName, rename, forkConflict, conflict, prepareExport, objectNumbers, hasDraft, draftError, appliedRevision, checkListing, checkingListing, checkIdentity: identity, listDesigns, reopen, contextId, designId, owner, saved, saving, saveMessage, readOnly, save, selection, productArt, context, font, document, region, regionId, layers, selected, selectedId, geometries, assets, error, busy, importing, changed, historySteps, undoCount, redoCount, open, dispose, select, chooseRegion, addText, addImage, replace, remove, duplicate, reorder, align, preview, displayed, dragging, resetDraft, discardPreview, previewPanel, confirmPanel, previewDrag, finishDrag, travel, chooseColor }
+  return { handoff, preloadProduct, prepareProduct, savePending: () => Boolean(unresolved), listingUnknown, markUnavailable, copyLimitIssues, locateCopyIssue, designName, rename, forkConflict, conflict, prepareExport, objectNumbers, hasDraft, draftError, appliedRevision, checkListing, checkingListing, checkIdentity: identity, listDesigns, reopen, contextId, designId, owner, saved, saving, saveMessage, readOnly, save, selection, productArt, context, font, document, region, regionId, layers, selected, selectedId, geometries, assets, error, busy, importing, changed, historySteps, undoCount, redoCount, open, dispose, select, chooseRegion, addText, addImage, replace, remove, duplicate, reorder, align, preview, displayed, dragging, composing, resetDraft, discardPreview, previewPanel, confirmPanel, previewDrag, finishDrag, travel, chooseColor }
 })

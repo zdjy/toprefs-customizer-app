@@ -26,6 +26,7 @@ function success(): void {
 }
 async function show(label = '', source = document.activeElement): Promise<void> {
   if (visible.value) return
+  account.clearFeedback()
   trigger = source instanceof HTMLElement ? source : null
   action.value = label
   visible.value = true
@@ -45,13 +46,24 @@ defineExpose({ show })
     <Button v-if="name" variant="ghost" @click="account.logout"><LogOut aria-hidden="true" />退出登录</Button>
     <span v-if="message && !visible" role="status" class="text-muted-foreground">{{ message }}</span>
   </div>
-  <dialog ref="dialog" aria-labelledby="mall-title"
-    class="m-auto max-h-[calc(100dvh-2.5rem)] w-[91%] max-w-[440px] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card px-5 pt-10 pb-4 text-card-foreground shadow-xl backdrop:bg-black/40 sm:px-10 sm:pt-11"
-    @cancel.prevent="close">
+  <dialog
+    ref="dialog"
+    data-layer="dialog"
+    aria-labelledby="mall-title"
+    class="login-dialog m-auto max-h-[calc(100dvh-2.5rem)] w-[91%] max-w-[440px] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card px-5 pt-11 pb-5 text-card-foreground backdrop:bg-black/40 sm:px-10 sm:pt-12 sm:pb-6"
+    @cancel.prevent="close"
+  >
     <template v-if="visible">
-      <Button variant="ghost" size="icon" class="absolute top-2 right-2" aria-label="关闭" @click="close"><X aria-hidden="true" /></Button>
-      <LoginForm :account="account" modal @success="success" />
-      <p v-if="name && action" class="mt-3 text-center text-sm">已登录，保存和下载暂未开放。</p>
+      <Button variant="ghost" size="icon" class="absolute top-3 right-3 text-muted-foreground hover:text-foreground" title="关闭" aria-label="关闭" @click="close">
+        <X aria-hidden="true" />
+      </Button>
+      <LoginForm
+        :account="account"
+        modal
+        :context-note="action ? `登录后继续${action}，当前编辑内容已保留在本页。` : undefined"
+        @success="success"
+      />
+      <p v-if="name && action" class="mt-3 text-center text-sm text-secondary-foreground">已登录，保存和下载暂未开放。</p>
       <Button variant="ghost" class="mt-3 w-full" @click="close">返回编辑</Button>
     </template>
   </dialog>

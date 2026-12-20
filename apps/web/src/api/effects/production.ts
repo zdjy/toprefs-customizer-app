@@ -1,11 +1,11 @@
 import type { PrintCheck, PrintRisk, ProductionJob, ProductionRequest } from '@toprefs-customizer/contracts'
 import { objectValue, onlyFields } from '@toprefs-customizer/design-core'
 import { request, requestBinary } from '../client'
-import { headers, uuid } from '../designs'
+import { exportPath, headers, uuid } from '../designs'
 
-export async function checkPrint(owner: string, designId: string, revision: number, jobId?: string): Promise<PrintCheck> {
-  const result = objectValue(await request('/v1/designs/' + designId + '/export-checks', {
-    method: 'POST', headers: headers(owner), body: { purpose: 'production', revision, jobId },
+export async function checkPrint(owner: string, designId: string, revision: number, jobId?: string, version?: number): Promise<PrintCheck> {
+  const result = objectValue(await request(exportPath(version) + '/designs/' + designId + '/export-checks', {
+    method: 'POST', headers: headers(owner, version), body: { purpose: 'production', revision, jobId },
   }))
   onlyFields(result, ['checkId', 'expiresAt', 'risks', 'listed'])
   const { expiresAt, risks, listed } = result
@@ -14,9 +14,9 @@ export async function checkPrint(owner: string, designId: string, revision: numb
   return { checkId: uuid(result.checkId), expiresAt, risks: risks.map(parseRisk), listed }
 }
 
-export async function printJob(owner: string, input: ProductionRequest, id?: string): Promise<ProductionJob> {
-  const result = id ? await request('/v1/exports/' + id, { headers: headers(owner) })
-    : await request('/v1/exports', { headers: headers(owner), method: 'POST', body: input })
+export async function printJob(owner: string, input: ProductionRequest, id?: string, version?: number): Promise<ProductionJob> {
+  const result = id ? await request(exportPath(version) + '/exports/' + id, { headers: headers(owner, version) })
+    : await request(exportPath(version) + '/exports', { headers: headers(owner, version), method: 'POST', body: input })
   const row = objectValue(result)
   onlyFields(row, ['jobId', 'revision', 'status', 'files'])
   const jobId = uuid(row.jobId)
@@ -34,9 +34,9 @@ export async function printJob(owner: string, input: ProductionRequest, id?: str
   return job
 }
 
-export async function downloadPrint(owner: string, id: string, check: PrintCheck): Promise<Blob> {
-  const bytes = await requestBinary('/v1/exports/' + id + '/download', {
-    method: 'POST', headers: headers(owner),
+export async function downloadPrint(owner: string, id: string, check: PrintCheck, version?: number): Promise<Blob> {
+  const bytes = await requestBinary(exportPath(version) + '/exports/' + id + '/download', {
+    method: 'POST', headers: headers(owner, version),
     body: { key: 'production', checkId: check.checkId, confirmed: !check.listed || check.risks.length > 0 },
   })
   if (bytes.byteLength < 22 || new DataView(bytes).getUint32(0, true) !== 0x04034b50) throw Error('invalid ZIP')

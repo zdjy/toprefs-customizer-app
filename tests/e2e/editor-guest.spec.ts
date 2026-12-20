@@ -16,6 +16,79 @@ async function position(page: Page, x: string, y: string): Promise<void> {
 }
 async function pixels(page: Page): Promise<string> { return page.getByTestId('editor-canvas').locator('canvas').first().evaluate((canvas: HTMLCanvasElement) => canvas.toDataURL()) }
 
+test('弯曲滑杆实时预览、一次撤销，输入角度、复制和拉直保留可编辑文字', async ({ page }) => {
+  await open(page)
+  await page.getByTestId('add-text').click()
+  await position(page, '20', '20')
+  const angle = page.getByLabel('弯曲（度）', { exact: true })
+  const slider = page.getByRole('slider', { name: '文字弯曲' })
+  const straight = await pixels(page)
+  const box = (await slider.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height / 2, { steps: 6 })
+  await expect.poll(() => pixels(page)).not.toBe(straight)
+  await page.mouse.up()
+  expect(Number(await angle.inputValue())).toBeGreaterThan(90)
+  await page.getByTestId('undo').click()
+  await expect(angle).toHaveValue('0')
+  await angle.fill('-90')
+  await angle.press('Enter')
+  await page.getByRole('button', { name: '复制图层', exact: true }).click()
+  await expect(angle).toHaveValue('-90')
+  const text = page.getByTestId('layer-text')
+  await text.fill('队名\n08')
+  await text.blur()
+  await expect(angle).toHaveValue('-90')
+  await expect(slider).toBeEnabled()
+  for (const [name, value] of [['段落间距（%）', '20'], ['文字间距（%）', '5'], ['字体倾斜（°）', '12']]) {
+    const control = page.getByLabel(name, { exact: true })
+    const before = await pixels(page)
+    await control.fill(value)
+    await control.press('Enter')
+    await expect.poll(() => pixels(page)).not.toBe(before)
+  }
+  await page.getByRole('button', { name: '拉直' }).click()
+  await expect(text).toHaveValue('队名\n08')
+  await expect(angle).toHaveValue('0')
+  await expect(slider).toBeEnabled()
+  await expect(page.getByLabel('段落间距（%）')).toHaveValue('20')
+  await expect(page.getByLabel('文字间距（%）')).toHaveValue('5')
+  await expect(page.getByLabel('字体倾斜（°）')).toHaveValue('12')
+  const slant = page.getByLabel('字体倾斜（°）')
+  await slant.fill('31')
+  await slant.press('Enter')
+  await expect(page.getByTestId('editor-error')).toContainText('字体倾斜')
+  await slant.press('Escape')
+  await expect(slant).toHaveValue('12')
+})
+
+test('越界弯曲可直接调整位置修正，滑杆松手后保留越界提示', async ({ page }) => {
+  await open(page)
+  await page.getByTestId('add-text').click()
+  await position(page, '20', '0')
+  const angle = page.getByLabel('弯曲（度）', { exact: true })
+  await angle.fill('120')
+  await angle.press('Enter')
+  await expect(page.getByTestId('editor-error')).toContainText('超出区域')
+  const y = page.getByLabel('纵向位置（mm）')
+  await y.fill('10')
+  await y.press('Enter')
+  await expect(page.getByTestId('editor-error')).toHaveCount(0)
+  await expect(y).toHaveValue('10')
+  await expect(angle).toHaveValue('120')
+  await page.getByRole('button', { name: '拉直' }).click()
+  await position(page, '20', '1')
+  const slider = page.getByRole('slider', { name: '文字弯曲' })
+  const box = (await slider.boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width - 3, box.y + box.height / 2, { steps: 20 })
+  await page.mouse.up()
+  await expect(page.getByTestId('editor-error')).toContainText('超出区域')
+  expect(Number(await angle.inputValue())).toBeLessThan(180)
+})
+
 test('anonymous synthetic route works without technical generation; tools draw actual pixels and never save/download', async ({ page }) => {
   const writes: string[] = []
   const external: string[] = []
@@ -748,6 +821,93 @@ async function enlarge(page: Page) {
   expect(after.x).toBeCloseTo(fixed.x, 1)
   expect(after.y).toBeCloseTo(fixed.y, 1)
 }
+
+test('弯曲柄跨零拖动、撤销、取消与翻转旋转后的局部方向', async ({ page }) => {
+  await open(page)
+  await page.getByTestId('add-text').click()
+  await position(page, '30', '25')
+  await page.getByTestId('layer-text').fill('鼎裁 ABC\n2026')
+  await finishField(page)
+  const angle = page.getByLabel('弯曲（度）')
+  const slider = page.getByRole('slider', { name: '文字弯曲' })
+  async function drag(dx: number, dy: number, label: string) {
+    const start = await handle(page, 'curve')
+    await page.mouse.move(start.x, start.y)
+    await page.mouse.down()
+    await page.mouse.move(start.x + dx, start.y + dy, { steps: 6 })
+    await expect(page.getByTestId('curve-angle')).toHaveText(label)
+    await expect(slider).toHaveValue(await angle.inputValue())
+  }
+  await drag(0, -60, '+60°')
+  await page.mouse.up()
+  await drag(0, 90, '-30°')
+  await page.mouse.up()
+  await page.getByTestId('undo').click()
+  await expect(angle).toHaveValue('60')
+  await page.getByTestId('redo').click()
+  await expect(angle).toHaveValue('-30')
+  await page.getByLabel('旋转（度）').fill('90')
+  await page.getByRole('button', { name: '垂直翻转' }).click()
+  await drag(25, 0, '-55°')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(angle).toHaveValue('-30')
+})
+
+test('组字期间按弯曲柄保留输入，旋转小字的热区避开其他控制柄', async ({ page }) => {
+  await open(page)
+  await page.getByTestId('add-text').click()
+  await position(page, '25', '25')
+  const text = page.getByTestId('layer-text')
+  const cdp = await page.context().newCDPSession(page)
+  await text.selectText()
+  await cdp.send('Input.imeSetComposition', { text: 'zhong', selectionStart: 5, selectionEnd: 5 })
+  const start = await handle(page, 'curve')
+  await page.mouse.move(start.x, start.y)
+  await page.mouse.down()
+  await page.mouse.move(start.x, start.y - 32)
+  await page.mouse.up()
+  await expect(text).toHaveValue('zhong')
+  await expect(page.getByLabel('弯曲（度）')).toHaveValue('0')
+  await page.getByLabel('字号（mm）').fill('0.5')
+  await page.getByLabel('旋转（度）').fill('30')
+  await finishField(page)
+  const curve = await handle(page, 'curve')
+  for (const name of ['0', '1', '2', '3', 'rotate']) {
+    const point = await handle(page, name)
+    const dx = Math.max(0, Math.abs(curve.x - point.x) - 22)
+    const dy = Math.max(0, Math.abs(curve.y - point.y) - 22)
+    expect(Math.hypot(dx, dy)).toBeGreaterThanOrEqual(name === 'rotate' ? 14 : 12)
+  }
+})
+
+test('390px 触摸拖弯跨零，第二指接管恢复原角度', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+  try {
+    const page = await context.newPage()
+    await open(page)
+    await page.getByTestId('add-text').tap()
+    const cdp = await context.newCDPSession(page)
+    const angle = page.getByLabel('弯曲（度）')
+    const grip = page.getByTestId('handle-curve')
+    await expect(grip).toBeVisible()
+    expect((await grip.boundingBox())!.width).toBeGreaterThanOrEqual(44)
+    for (const [dy, expected] of [[-60, '60'], [90, '-30'], [-45, '15']] as const) {
+      const start = await handle(page, 'curve')
+      const first = { id: 1, x: start.x, y: start.y + dy }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...start, id: 1 }] })
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [first] })
+      await expect(angle).toHaveValue(expected)
+      if (dy === -45) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [first, { x: first.x + 40, y: first.y, id: 2 }] })
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    }
+    await expect(angle).toHaveValue('-30')
+    await page.getByTestId('undo').tap()
+    await expect(angle).toHaveValue('60')
+  } finally { await context.close() }
+})
 
 test('T2 A live position and panel preview cancel without history', async ({ page }) => {
   await setupImage(page)

@@ -1,0 +1,1 @@
+ALTER TABLE "editing_contexts" ADD COLUMN "opened_from_catalog" boolean;

@@ -108,7 +108,8 @@ for (const mobile of [false, true]) {
     test('状态查询失联只核对原任务，下架首导与复用均确认，取消保留修改', async ({ page }) => {
       test.setTimeout(60000)
       const pool = testDatabase()
-      const listed = (value: boolean) => pool.query("update products set listed=$1 where external='1' and source='tmart-local'", [value])
+      const listed = (value: boolean) => pool.query(
+        "update products set listed=$1, availability_revision=availability_revision+1 where external='1' and source='tmart-local' and listed<>$1", [value])
       const dialog = page.getByRole('dialog', { name: '下载效果图' })
       const posts: string[] = []
       const writes: string[] = []
@@ -193,7 +194,9 @@ for (const mobile of [false, true]) {
         await add.click()
         await expect(state).toContainText('未保存')
         await listed(false)
+        const recheck = page.waitForResponse(response => response.url().endsWith('/v2/products/1/availability'))
         await effect(page)
+        expect((await (await recheck).json()).data.listed).toBe(false)
         await expect(page.getByTestId('save-message')).toContainText('下架')
         await expect(page.getByTestId('save-state')).toContainText(/下架.*未保存/)
         await effect(page)
@@ -208,7 +211,7 @@ for (const mobile of [false, true]) {
         expect(await transitions.jsonValue()).toEqual(['open', 'close', 'open', 'close', 'open', 'close', 'open', 'close'])
         expect(posts).toHaveLength(1)
         expect(new Set(posts).size).toBe(1)
-        expect(writes).toEqual(['POST','PUT'])
+        expect(writes).toEqual(['POST'])
         await page.keyboard.press('Escape')
         await expectReadOnly()
         await relist(2)

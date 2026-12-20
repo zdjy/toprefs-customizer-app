@@ -1,0 +1,1 @@
+ALTER TABLE "editing_contexts" ADD COLUMN "copy_source" uuid;

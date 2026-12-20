@@ -12,7 +12,8 @@ import { database } from './compose.mjs'
 
 const mallScenarios = ["mall-mode","mall-session","mall-session-errors","mall-catalog","mall-variants","mall-product-errors"]
 const productionScenarios = ['production-export', 'production-download']
-const catalogScenarios = [...productionScenarios, 'my-designs', 'design-management','d10-session','product-catalog','product-context','design-save','design-reopen','design-tmart','design-preview','effect-export']
+const adminScenarios = ['admin-authorization', 'admin-access', 'product-draft', 'product-publish', 'product-availability', 'product-switch', 'trash-restore']
+const catalogScenarios = [...adminScenarios, ...productionScenarios, 'my-designs', 'design-management','d10-session','product-catalog','product-context','design-save','design-reopen','design-tmart','design-preview','effect-export']
 const SCENARIOS = new Set([...catalogScenarios, ...mallScenarios, 'app-health', 'text-output', 'editor-policy', 'editor-guest', 'control-records', 'operation-status', 'session-isolation', 'mall-login'])
 
 function run(command, args, options = {}) {
@@ -52,7 +53,9 @@ if ((mode !== 'integration' && mode !== 'e2e') || !SCENARIOS.has(scenario)) {
 
 const catalog = catalogScenarios.includes(scenario)
 process.env.ENABLE_PRODUCT_CATALOG = catalog ? '1' : '0'
-process.env.ENABLE_MALL_MOCK = (mallScenarios.includes(scenario) || scenario.startsWith('design-') || scenario === 'my-designs' || scenario === 'd10-session' || scenario === 'effect-export' || productionScenarios.includes(scenario)) ? '1' : '0'
+const admin = adminScenarios.includes(scenario)
+process.env.ENABLE_PRACTICE_ADMIN = admin ? '1' : '0'
+process.env.ENABLE_MALL_MOCK = (admin || mallScenarios.includes(scenario) || scenario.startsWith('design-') || scenario === 'my-designs' || scenario === 'd10-session' || scenario === 'effect-export' || productionScenarios.includes(scenario)) ? '1' : '0'
 const isControl = scenario === 'control-records' || scenario === 'operation-status'
 const needsDatabase = scenario === 'app-health' || isControl || catalog || mallScenarios.includes(scenario)
 let failure = null
@@ -80,10 +83,11 @@ try {
     controlDir = mkdtempSync(path.join(tmpdir(), 'catalog-test-'))
     process.env.PRODUCT_STORAGE_DIR = controlDir
     const args = ['tools/import-catalog.cjs', '--test']
-    if (scenario === 'design-tmart' || scenario === 'effect-export' || productionScenarios.includes(scenario)) args.push('--product-template=6')
+    if (admin || scenario === 'design-tmart' || scenario === 'effect-export' || productionScenarios.includes(scenario)) args.push('--product-template=6')
     run('node', args)
     run('node', args)
   }
+  if (admin && scenario !== 'admin-authorization') run('node', ['tools/practice-owner.cjs', '101', '--confirm'])
   if (mode === 'integration') {
     const integrationCase = scenario === 'design-management' ? 'design-save' : scenario
     run('npx', ['--no-install', 'vitest', 'run', '--root', 'apps/api', `test/integration/${integrationCase}.integration.test.ts`])

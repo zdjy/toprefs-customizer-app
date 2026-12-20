@@ -33,6 +33,30 @@ export interface EditorDocument {
   color: string
   regions: { regionId: string; layers: EditorLayer[] }[]
 }
+export function editingLimitIssues(context: EditingContext, document: EditorDocument) {
+  const issues: { regionId: string; layerId: string | null; label: string; message: string }[] = []
+  const policy = context.policy
+  for (const face of context.product.faces) {
+    for (const area of face.regions) {
+      const contents = document.regions.find(item => item.regionId === area.id)?.layers ?? []
+      const label = `${face.name} · ${area.name}`
+      if (contents.length > policy.maxLayersPerRegion) {
+        issues.push({ regionId: area.id, layerId: null, label,
+          message: `图层 ${contents.length} / ${policy.maxLayersPerRegion}，请减少 ${contents.length - policy.maxLayersPerRegion} 层` })
+      }
+      contents.forEach((layer, index) => {
+        if (layer.kind !== 'text') return
+        const characters = countCharacters(layer.text)
+        if (characters > policy.maxCharactersPerLayer) {
+          issues.push({ regionId: area.id, layerId: layer.id, label: `${label} · 文字图层 ${index + 1}`,
+            message: `文字 ${characters} / ${policy.maxCharactersPerLayer} 字，请删减 ${characters - policy.maxCharactersPerLayer} 字` })
+        }
+      })
+    }
+  }
+  return issues
+}
+
 export class EditorPolicyError extends Error {
   constructor(message: string) { super(message); this.name = 'EditorPolicyError' }
 }

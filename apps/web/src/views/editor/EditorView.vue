@@ -1,5 +1,8 @@
 <script setup lang="ts">
+import { ApiRequestError } from '@/api/client'
 import { ActionPicker, BusyButton, ConfirmDialog, LoadingBlock } from '@/components/ui/feedback'
+import ProductSwitch from './components/ProductSwitch.vue'
+import DesignLibraryDialog from './components/DesignLibraryDialog.vue'
 import EffectDialog from './components/EffectDialog.vue'
 import LoginForm from '../mall/LoginForm.vue'
 import { useMallSession } from '../mall/useMallSession'
@@ -8,7 +11,7 @@ import { onBeforeRouteUpdate, onBeforeRouteLeave, useRoute, RouterLink } from 'v
 import { useEditorStore } from '@/stores/editor'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
-import { ArrowLeft, ChevronDown, Download, ImageDown, FileDown, ImagePlus, Layers, RotateCw, Save, SlidersHorizontal, Type } from 'lucide-vue-next'
+import { ArrowLeft, ChevronDown, Download, ImageDown, FileDown, FolderOpen, ImagePlus, Layers, RotateCw, Save, SlidersHorizontal, Type, X } from 'lucide-vue-next'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { readSession } from '@/api/session'
 import RegionCanvas from './components/RegionCanvas.vue'
@@ -61,82 +64,75 @@ async function reloadLatest() {
     resolving.value = false
   }
 }
-const library = ref<HTMLDialogElement>()
+const library = ref<InstanceType<typeof DesignLibraryDialog>>()
 const signIn = ref<HTMLDialogElement>()
+const signInVisible = ref(false)
+let signInTrigger: HTMLElement | null = null
 const effect = ref<InstanceType<typeof EffectDialog>>()
-const requested = ref<'save' | 'library' | 'effect' | 'production'>('save')
-const libraryError = ref('')
-const loadingLibrary = ref(false)
-const libraryOwner = ref('')
-const entries = ref<Awaited<ReturnType<typeof editor.listDesigns>>>([])
+const productSwitch = ref<InstanceType<typeof ProductSwitch>>()
+const requested = ref<'save' | 'library' | 'effect' | 'production' | 'switch'>('save')
+const signInContext = computed(() => {
+  switch (requested.value) {
+    case 'switch': return '登录后继续保存并换款，当前编辑内容已保留在本页。'
+    case 'library': return '登录后打开「我的设计」，当前编辑内容已保留在本页。'
+    case 'effect': return '登录后继续下载效果图，当前图文与配色已保留在本页。'
+    case 'production': return '登录后继续下载制版资料，当前图文与配色已保留在本页。'
+    default: return '登录后继续保存设计，当前图文与配色已保留在本页。'
+  }
+})
 let libraryRequest = 0
-function closeLibrary(): void {
-  libraryRequest++
-  entries.value = []
-  libraryOwner.value = ''
-  loadingLibrary.value = false
-  library.value?.close()
+async function openSignIn(source?: EventTarget | null): Promise<void> {
+  if (signInVisible.value) return
+  customer.clearFeedback()
+  signInTrigger = source instanceof HTMLElement ? source : (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  signInVisible.value = true
+  await nextTick()
+  signIn.value?.showModal()
+  const authenticated = await customer.refresh()
+  if (authenticated && signInVisible.value && signIn.value?.open && customer.failureKind.value !== 'account_switched') {
+    afterSignIn()
+  }
 }
 function cancelSignIn(): void {
   customer.cancel()
+  signInVisible.value = false
   signIn.value?.close()
+  const target = signInTrigger
+  signInTrigger = null
+  void nextTick(() => {
+    if (target?.isConnected) target.focus({ preventScroll: true })
+  })
 }
-async function customerAction(kind: 'save' | 'library' | 'effect' | 'production'): Promise<void> {
-  if (editor.saving || loadingLibrary.value) return
+async function customerAction(kind: 'save' | 'library' | 'effect' | 'production', source?: EventTarget | null): Promise<void> {
+  if (editor.saving || library.value?.busy) return
   requested.value = kind
   if (kind === 'effect' || kind === 'production') {
     if (!await effect.value?.open(kind)) return
   } else if (kind === 'save') {
     if (!await editor.save()) return
   } else {
-    const requestId = ++libraryRequest
-    loadingLibrary.value = true
-    libraryError.value = ''
-    entries.value = []
-    library.value?.showModal()
-    try {
-      const current = await editor.checkIdentity()
-      if (requestId !== libraryRequest) return
-      if (current) {
-        libraryOwner.value = current
-        const result = await editor.listDesigns(current)
-        if (requestId === libraryRequest) entries.value = result
-        return
-      }
-      closeLibrary()
-    } catch {
-      if (requestId === libraryRequest) libraryError.value = '未能读取设计，请重新打开。'
-      return
-    } finally {
-      if (requestId === libraryRequest) loadingLibrary.value = false
-    }
+    if (!editor.confirmPanel()) return
+    if (!await library.value?.open(source instanceof HTMLElement ? source : null)) return
   }
-  signIn.value?.showModal()
-  await customer.refresh()
+  await openSignIn(source)
 }
 function afterSignIn(): void {
   if (!signIn.value?.open) return
+  signInVisible.value = false
+  signInTrigger = null
   signIn.value.close()
-  void customerAction(requested.value)
+  if (requested.value === 'switch') productSwitch.value?.resume()
+  else void customerAction(requested.value)
 }
-async function reopen(id: string, action: 'open' | 'copy' | 'rename' = 'open'): Promise<void> {
-  if (loadingLibrary.value || editor.saving || !await leave() || !library.value?.open) return
-  const requestId = libraryRequest
-  loadingLibrary.value = true
-  libraryError.value = ''
-  try {
-    await editor.reopen(id, libraryOwner.value, () => requestId === libraryRequest, action === 'copy')
-    if (requestId !== libraryRequest) return
-    closeLibrary()
-    if (action === 'rename') editName()
-    tab.value = editor.readOnly ? 'preview' : 'edit'
-    mobilePanel.value = null
-    await customer.refresh()
-  } catch {
-    if (requestId === libraryRequest) libraryError.value = '无法完整打开，请核对原账号和设计资源。当前内容已保留。'
-  } finally {
-    if (requestId === libraryRequest) loadingLibrary.value = false
-  }
+async function handleLibraryOpened(action: 'open' | 'copy' | 'rename'): Promise<void> {
+  if (action === 'rename') editName()
+  tab.value = editor.readOnly ? 'preview' : 'edit'
+  mobilePanel.value = null
+  await customer.refresh()
+}
+async function reloginFor(kind: 'library' | 'switch'): Promise<void> {
+  requested.value = kind
+  await openSignIn()
 }
 onBeforeUnmount(() => { libraryRequest++ })
 const tab = ref<'edit' | 'preview'>('edit')
@@ -197,10 +193,19 @@ function syncWide(): void {
   fitViewport()
 }
 const selectionParts = computed(() => editor.selection ? editor.selection.split(' · ') : [])
+watch(() => editor.readOnly, (locked, previous) => {
+  if (locked) {
+    nameDialog.value?.close()
+    conflictDialog.value?.close()
+    imagePicker.value?.close()
+    mobilePanel.value = null
+  } else if (previous) tab.value = 'edit'
+})
 const productName = computed(() => selectionParts.value[0] ?? (fromDesigns ? '我的设计' : '游客练习'))
 const statusText = computed(() => {
   let state = editor.saved ? '已保存' : '尚未保存'
   if (editor.changed) state = '未保存更改'
+  if (editor.listingUnknown) return '商品状态待核实'
   if (editor.readOnly) return editor.changed ? '已下架 · 有未保存更改' : '已下架 · 仅可查看'
   return state
 })
@@ -226,13 +231,13 @@ function returnToEditor(): void {
 }
 
 async function checkLogin(label: typeof actions[number], source: EventTarget | null): Promise<void> {
-  if (!editor.confirmPanel()) return
+  if (!editor.readOnly && !editor.confirmPanel()) return
   if ((label === '下载效果图' || label === '下载制版资料') && editor.contextId) {
-    await customerAction(label === '下载效果图' ? 'effect' : 'production')
+    await customerAction(label === '下载效果图' ? 'effect' : 'production', source)
     return
   }
   if (label === '保存设计' && editor.contextId) {
-    await customerAction('save')
+    await customerAction('save', source)
     return
   }
   if (account.value) {
@@ -309,7 +314,7 @@ async function leave(): Promise<boolean> {
   }) ?? false
 }
 function keyboard(event: KeyboardEvent): void {
-  if (document.querySelector('dialog[open]') || tab.value !== 'edit' || editor.dragging) return
+  if (editor.readOnly || document.querySelector('dialog[open]') || tab.value !== 'edit' || editor.dragging) return
   if (event.isComposing || event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) return
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') { event.preventDefault(); editor.travel(event.shiftKey ? 'redo' : 'undo'); return }
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') { event.preventDefault(); editor.travel('redo'); return }
@@ -341,13 +346,20 @@ async function openSavedDesign(id: string): Promise<void> {
     if (!active()) return
     tab.value = editor.readOnly ? 'preview' : 'edit'
     if (action === 'rename' && !editor.readOnly) editName()
-  } catch {
-    if (active()) editor.error = '无法完整打开，请核对原账号和设计资源后重试。'
+  } catch (cause) {
+    if (active()) editor.error = cause instanceof ApiRequestError && cause.reason === 'product_image_missing'
+      ? '商品底图缺失或损坏，请联系管理员恢复原图后重试' : '无法完整打开，请核对原账号和设计资源后重试。'
   } finally {
     if (active()) editor.busy = false
   }
 }
 function openProduct(): void {
+  if (editor.handoff?.path === route.fullPath) {
+    const { apply } = editor.handoff
+    editor.handoff = undefined
+    apply()
+    return
+  }
   if (fromDesigns) {
     void openSavedDesign(String(route.params.designId))
     return
@@ -360,8 +372,11 @@ function openProduct(): void {
   }
   void editor.open(id, typeof variant === 'string' ? variant : '')
 }
-onBeforeRouteUpdate(leave)
-onBeforeRouteLeave(leave)
+function guardNavigation(to: { fullPath: string }) {
+  return editor.handoff ? editor.handoff.path === to.fullPath : leave()
+}
+onBeforeRouteUpdate(guardNavigation)
+onBeforeRouteLeave(guardNavigation)
 onMounted(() => {
   openProduct()
   syncWide()
@@ -425,18 +440,19 @@ onBeforeUnmount(() => {
           </label>
         </template>
         <ActionPicker label="下载" :items="downloadActions" :compact="!wide"
-          :disabled="editor.busy || !editor.context || editor.dragging" @select="checkLogin">
+          :disabled="editor.busy || !editor.context || editor.dragging || (editor.readOnly && !editor.saved)" @select="checkLogin">
           <template #trigger><Download aria-hidden="true" /><span class="max-lg:sr-only">下载</span><ChevronDown class="max-lg:hidden" aria-hidden="true" /></template>
           <template #default="{ item }"><component :is="item === '下载效果图' ? ImageDown : FileDown" aria-hidden="true" />{{ item }}</template>
         </ActionPicker>
         <BusyButton aria-haspopup="dialog" :busy="editor.saving" pending="保存中…"
-          :disabled="editor.busy || !editor.context || editor.dragging || editor.readOnly || editor.importing"
+          :disabled="editor.busy || !editor.context || editor.dragging || editor.readOnly || editor.listingUnknown || editor.importing"
           @click="checkLogin('保存设计', $event.currentTarget)"><Save class="max-lg:hidden" aria-hidden="true" />保存设计</BusyButton>
       </div>
     </header>
     <div v-if="editor.contextId" class="flex flex-wrap items-center gap-2 border-b bg-card px-3 text-xs lg:px-6 lg:py-1 lg:text-sm" :class="{ 'max-lg:px-1': sideBySide }">
-      <Button variant="outline" class="max-lg:border-transparent max-lg:px-1" aria-haspopup="dialog" :disabled="editor.saving" @click="customerAction('library')">我的设计</Button>
-      <Button v-if="editor.readOnly" variant="outline" :disabled="editor.checkingListing" @click="editor.checkListing().then(() => { if (!editor.readOnly) tab = 'edit' })">检查上架状态</Button>
+      <Button variant="outline" class="max-lg:px-2.5" aria-haspopup="dialog" :disabled="editor.saving || editor.busy || editor.dragging || Boolean(library?.busy)" @click="customerAction('library', $event.currentTarget)"><FolderOpen class="size-4" aria-hidden="true" />我的设计</Button>
+      <ProductSwitch ref="productSwitch" @login="reloginFor('switch')" @switched="tab = 'edit'; mobilePanel = null" />
+      <Button v-if="editor.readOnly || editor.listingUnknown" variant="outline" :disabled="editor.checkingListing" @click="editor.checkListing().then(() => { if (!editor.readOnly) tab = 'edit' })">检查上架状态</Button>
       <Button v-if="!editor.conflict && !editor.readOnly" variant="ghost" :disabled="editor.saving" @click="editName">改名</Button>
       <dialog ref="nameDialog" aria-labelledby="name-title" class="m-auto w-11/12 max-w-sm rounded-xl border bg-card p-5 text-card-foreground backdrop:bg-black/40">
         <form class="grid gap-4" @submit.prevent="applyName">
@@ -463,29 +479,37 @@ onBeforeUnmount(() => {
       <Button v-if="editor.copyLimitIssues.length" variant="outline" class="min-h-11"
         @click="showCopyIssues">查看超限项目（{{ editor.copyLimitIssues.length }}）</Button>
       <EffectDialog :editor="editor" ref="effect" :key="editor.contextId" />
-      <dialog ref="signIn" aria-label="登录后继续" class="m-auto w-11/12 max-w-md rounded-xl border bg-card p-6 text-card-foreground backdrop:bg-black/40" @cancel.prevent="cancelSignIn">
-        <LoginForm :account="customer" modal @success="afterSignIn" />
-        <Button variant="ghost" class="mt-3 w-full" @click="cancelSignIn">返回编辑</Button>
+      <dialog
+        ref="signIn"
+        data-layer="dialog"
+        aria-label="登录后继续"
+        class="login-dialog m-auto max-h-[calc(100dvh-2.5rem)] w-[91%] max-w-[440px] overflow-y-auto overscroll-contain rounded-2xl border border-border bg-card px-5 pt-11 pb-5 text-card-foreground backdrop:bg-black/40 sm:px-10 sm:pt-12 sm:pb-6"
+        @cancel.prevent="cancelSignIn"
+      >
+        <template v-if="signInVisible">
+          <Button
+            variant="ghost"
+            size="icon"
+            title="关闭"
+            aria-label="关闭"
+            class="absolute top-3 right-3 text-muted-foreground hover:text-foreground"
+            @click="cancelSignIn"
+          >
+            <X aria-hidden="true" />
+          </Button>
+          <LoginForm :account="customer" modal :context-note="signInContext" @success="afterSignIn" />
+          <Button v-if="customer.name.value && !customer.busy.value" class="mt-4 w-full" @click="afterSignIn">确认当前账号并继续</Button>
+          <Button variant="ghost" class="mt-3 w-full" @click="cancelSignIn">返回编辑</Button>
+        </template>
       </dialog>
-      <dialog data-layer="dialog" ref="library" aria-labelledby="design-library-title" class="m-auto max-h-[85dvh] w-11/12 max-w-xl overflow-y-auto rounded-xl border bg-card p-5 text-card-foreground backdrop:bg-black/40" @cancel.prevent="closeLibrary">
-        <div class="mb-4 flex items-center justify-between">
-          <h2 id="design-library-title" class="text-lg font-semibold">我的设计</h2>
-          <Button variant="ghost" @click="closeLibrary">返回编辑</Button>
-        </div>
-        <p v-if="libraryError" role="alert">{{ libraryError }}</p>
-        <LoadingBlock :busy="loadingLibrary && !entries.length" label="正在读取设计…" />
-        <p v-if="loadingLibrary && entries.length" role="status">正在打开设计…</p>
-        <p v-else-if="!loadingLibrary && !entries.length && !libraryError">还没有保存的设计。</p>
-        <ul class="divide-y">
-          <li v-for="entry in entries" :key="entry.id" class="flex flex-wrap items-center gap-2 py-3">
-            <img :src="entry.image" alt="" class="size-14 rounded-md object-contain" />
-            <div class="min-w-0 basis-full wrap-anywhere sm:flex-1"><p class="font-medium">{{ entry.designName }}</p><p class="text-sm text-muted-foreground">{{ entry.label ? entry.label + ' · ' : '' }}{{ entry.time }}</p></div>
-            <Button v-if="entry.listed" variant="ghost" :disabled="loadingLibrary" @click="reopen(entry.id, 'rename')">改名</Button>
-            <Button v-if="entry.listed" variant="ghost" :disabled="loadingLibrary" @click="reopen(entry.id, 'copy')">复制</Button>
-            <Button variant="outline" :disabled="loadingLibrary" @click="reopen(entry.id)">{{ entry.listed ? '打开' : '查看' }}</Button>
-          </li>
-        </ul>
-      </dialog>
+      <DesignLibraryDialog
+        ref="library"
+        :editor="editor"
+        :leave="leave"
+        @opened="handleLibraryOpened"
+        @save-current="customerAction('save')"
+        @relogin="reloginFor('library')"
+      />
     </div>
     <MallAccount v-else-if="editor.selection" ref="account" />
     <dialog v-else

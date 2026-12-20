@@ -14,9 +14,10 @@ export async function retryThumbnail(owner: string, id: string, revision: number
   }
 }
 
-export async function thumbnail(owner: string, id: string, revision: number, signal: AbortSignal) {
-  const response = await requestBinaryResponse(thumbnailPath(id, revision), {
-    headers: headers(owner), signal,
+export async function thumbnail(owner: string, id: string, revision: number, signal: AbortSignal, version?: number) {
+  const path = thumbnailPath(id, revision)
+  const response = await requestBinaryResponse(version ? path.replace('/v2/', '/v1/admin/') : path, {
+    headers: headers(owner, version), signal,
   })
   if (response.status === 200 && response.contentType?.split(';')[0] === 'image/png') {
     return new Blob([response.bytes], { type: 'image/png' })

@@ -57,6 +57,69 @@
       "when": 1797547844370,
       "tag": "0007_cynical_kate_bishop",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797690067453,
+      "tag": "0008_slim_silverclaw",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797718917210,
+      "tag": "0009_jittery_tyger_tiger",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1797725895636,
+      "tag": "0010_chief_hydra",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1797729145861,
+      "tag": "0011_windy_professor_monster",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1797739413188,
+      "tag": "0012_workable_shen",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1797741099299,
+      "tag": "0013_sweet_gideon",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1797741139584,
+      "tag": "0014_good_the_watchers",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1797742001313,
+      "tag": "0015_mean_turbo",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797742333119,
+      "tag": "0016_opposite_penance",
+      "breakpoints": true
     }
   ]
 }

@@ -7,6 +7,7 @@ export interface DatabaseSettings {
 }
 
 export interface ApiSettings {
+  practiceAdmin?: boolean
   catalogDir?: string
   controlCheckDir?: string
   port: number
@@ -56,6 +57,10 @@ export function loadApiSettings(env: NodeJS.ProcessEnv = process.env): ApiSettin
   const password = env.DB_PASSWORD?.trim()
   return {
     port: readPort(env.API_PORT, 3210, 'API_PORT'),
+    practiceAdmin: env.ENABLE_PRACTICE_ADMIN === '1' && env.ENABLE_MALL_MOCK === '1' &&
+      env.ENABLE_PRODUCT_CATALOG === '1' && !env.DATABASE_URL && (env.DB_HOST ?? '127.0.0.1') === '127.0.0.1' &&
+      ((env.NODE_ENV === 'test' && env.DB_NAME === 'customizer_test') ||
+       (env.NODE_ENV === 'development' && (env.DB_NAME ?? 'customizer') === 'customizer')),
     database: {
       host: readText(env.DB_HOST, '127.0.0.1'),
       port: readPort(env.DB_PORT, DEFAULT_DATABASE_PORT, 'DB_PORT'),

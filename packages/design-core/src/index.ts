@@ -1,4 +1,4 @@
-import { create } from 'fontkit'
+import { create, type GlyphPath } from 'fontkit'
 export * from './geometry'
 export * from './editor'
 export * from './image-policy'
@@ -15,6 +15,10 @@ export interface TextLayer {
   text: string
   fontId: typeof SAMPLE_FONT.id
   fontSizeMm: number
+  paragraphSpacingPct?: number
+  letterSpacingPct?: number
+  slantDeg?: number
+  curveDeg?: number
   xMm: number
   yMm: number
   rotationDeg: number
@@ -101,6 +105,15 @@ function identifier(value: unknown): string {
   return value
 }
 
+export const textAdjustmentLimits = {
+  paragraphSpacingPct: { min: -20, max: 200 },
+  letterSpacingPct: { min: -10, max: 100 },
+  slantDeg: { min: -30, max: 30 },
+  curveDeg: { min: -180, max: 180 },
+} as const
+export type TextAdjustment = keyof typeof textAdjustmentLimits
+const adjustmentKeys = Object.keys(textAdjustmentLimits) as TextAdjustment[]
+
 /** 技术检查预算：最多 200mm 正方形、20 层、每层 100 码点；不是商品尺寸上限。 */
 export function parseTextLayer(inputLayer: unknown, schemaVersion: 1 | 2): TextLayer {
   // Only the editor validates the transformed glyphs against a region after parsing.
@@ -109,7 +122,16 @@ export function parseTextLayer(inputLayer: unknown, schemaVersion: 1 | 2): TextL
   fields(layer, [
     'id', 'text', 'fontId', 'fontSizeMm', 'xMm', 'yMm',
     'rotationDeg', 'flipX', 'flipY', 'opacity', 'color',
+    ...(schemaVersion === 2 ? adjustmentKeys : []),
   ])
+  const adjustments: Partial<Record<TextAdjustment, number>> = {}
+  for (const key of adjustmentKeys) {
+    if (layer[key] === undefined) continue
+    const { min, max } = textAdjustmentLimits[key]
+    const value = number(layer[key], min, max)
+    if (!Number.isInteger(value)) throw new DesignInputError('invalid_document')
+    if (value) adjustments[key] = value
+  }
   if (
     typeof layer.text !== 'string' ||
     countCharacters(layer.text) > 100 ||
@@ -125,6 +147,7 @@ export function parseTextLayer(inputLayer: unknown, schemaVersion: 1 | 2): TextL
     text: normalizeText(layer.text),
     fontId: SAMPLE_FONT.id,
     fontSizeMm: number(layer.fontSizeMm, 0.5, 40),
+    ...adjustments,
     xMm: number(layer.xMm, minPosition, 200),
     yMm: number(layer.yMm, minPosition, 200),
     rotationDeg: number(layer.rotationDeg, -180, 180),
@@ -200,6 +223,45 @@ export interface TextOutline {
 
 const fontCache = new WeakMap<Uint8Array, ReturnType<typeof create>>()
 
+interface PositionedGlyph {
+  path: string
+  shape: GlyphPath
+  pivot: number
+  matrix: Matrix
+}
+
+function lineBounds(glyphs: PositionedGlyph[]) {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const glyph of glyphs) {
+    const bounds = glyph.shape.transform(...glyph.matrix).bbox
+    minX = Math.min(minX, bounds.minX)
+    maxX = Math.max(maxX, bounds.maxX)
+    minY = Math.min(minY, bounds.minY)
+    maxY = Math.max(maxY, bounds.maxY)
+  }
+  return { minX, minY, maxX, maxY }
+}
+
+// Bend the centre line, so upright and inverted arcs have the same spacing.
+function bendGlyphs(glyphs: PositionedGlyph[], advance: number, middleY: number, degrees: number) {
+  const radius = advance / (degrees * Math.PI / 180)
+  for (const glyph of glyphs) {
+    const angle = (glyph.pivot - advance / 2) / radius
+    const cos = Math.cos(angle)
+    const sin = Math.sin(angle)
+    const x = glyph.matrix[4] - glyph.pivot
+    const y = glyph.matrix[5] - middleY
+    glyph.matrix = [
+      cos, sin, sin + cos * glyph.matrix[2], -cos + sin * glyph.matrix[2],
+      radius * sin + cos * x - sin * y,
+      radius * (1 - cos) + sin * x + cos * y,
+    ]
+  }
+}
+
 /** Shared shaping, without a region policy. Callers must validate the complete resulting geometry. */
 export function layoutTextLayer(layer: TextLayer, bytes: Uint8Array): TextOutline {
   let font = fontCache.get(bytes)
@@ -221,35 +283,74 @@ export function layoutTextLayer(layer: TextLayer, bytes: Uint8Array): TextOutlin
     }
 
     const scale = layer.fontSizeMm / font.unitsPerEm
-    const positioned: { path: string; commands: import('fontkit').PathCommand[]; x: number; y: number }[] = []
+    const positioned: PositionedGlyph[] = []
     let minX = Infinity
     let minY = Infinity
     let maxX = -Infinity
     let maxY = -Infinity
 
-    layer.text.split('\n').forEach((line, lineIndex) => {
+    const spacing = (layer.letterSpacingPct ?? 0) * font.unitsPerEm / 100
+    const lineHeight = font.ascent - font.descent + font.lineGap + (layer.paragraphSpacingPct ?? 0) * font.unitsPerEm / 100
+    const shear = Math.tan((layer.slantDeg ?? 0) * Math.PI / 180)
+    if (lineHeight <= 0) throw new DesignInputError('invalid_document')
+    const lines = layer.text.split('\n')
+    let extraGap = 0
+    let previousBottom = 0
+    lines.forEach((line, lineIndex) => {
       const run = font.layout(line)
+      const row: PositionedGlyph[] = []
       let penX = 0
       let penY = 0
-      const baseline = lineIndex * (font.ascent - font.descent + font.lineGap)
+      let pivot = 0
+      let groups = 0
+      const visiblePivots = new Set<number>()
       run.glyphs.forEach((glyph, index) => {
-        if (glyph.id === 0) {
-          throw new DesignInputError('missing_glyph')
-        }
+        if (glyph.id === 0) throw new DesignInputError('missing_glyph')
         const position = run.positions[index]
+        // Insert tracking before each new group. A mark keeps its base glyph's pivot.
+        if (position.xAdvance) {
+          if (groups > 0) penX += spacing
+          groups += 1
+          pivot = penX + position.xAdvance / 2
+        }
         const x = penX + position.xOffset
-        const y = baseline - penY - position.yOffset
+        const y = -penY - position.yOffset
         const outline = glyph.path.toSVG()
         if (outline) {
-          minX = Math.min(minX, x + glyph.bbox.minX)
-          maxX = Math.max(maxX, x + glyph.bbox.maxX)
-          minY = Math.min(minY, y - glyph.bbox.maxY)
-          maxY = Math.max(maxY, y - glyph.bbox.minY)
-          positioned.push({ path: outline, commands: glyph.path.commands, x, y })
+          visiblePivots.add(pivot)
+          row.push({ path: outline, shape: glyph.path, pivot, matrix: [1, 0, shear, -1, x - shear * y, y] })
         }
         penX += position.xAdvance
         penY += position.yAdvance
       })
+      if (!row.length) return
+      const straight = lineBounds(row)
+      let bounds = straight
+      // Existing single-line designs bend separate mark outlines with their base.
+      const canBend = lines.length === 1 ? row.length > 1 : visiblePivots.size > 1
+      if (layer.curveDeg && canBend) {
+        if (penX <= 0) throw new DesignInputError('invalid_document')
+        const midline = (straight.minY + straight.maxY) / 2
+        bendGlyphs(row, penX, midline, layer.curveDeg)
+        // The arc is pivot-relative. Restore the line origin before combining rows.
+        if (lines.length > 1) {
+          for (const glyph of row) {
+            glyph.matrix[4] += penX / 2
+            glyph.matrix[5] += midline
+          }
+        }
+        bounds = lineBounds(row)
+      }
+      // Keep the original baseline interval plus only the facing arc overhangs.
+      if (positioned.length) extraGap += previousBottom + Math.max(0, straight.minY - bounds.minY)
+      previousBottom = Math.max(0, bounds.maxY - straight.maxY)
+      const baseline = lineIndex * lineHeight + extraGap
+      for (const glyph of row) glyph.matrix[5] += baseline
+      positioned.push(...row)
+      minX = Math.min(minX, bounds.minX)
+      maxX = Math.max(maxX, bounds.maxX)
+      minY = Math.min(minY, bounds.minY + baseline)
+      maxY = Math.max(maxY, bounds.maxY + baseline)
     })
     if (!positioned.length) {
       throw new DesignInputError('invalid_document')
@@ -264,16 +365,17 @@ export function layoutTextLayer(layer: TextLayer, bytes: Uint8Array): TextOutlin
     const transform = multiply(rotation, [layer.flipX ? -1 : 1, 0, 0, layer.flipY ? -1 : 1, 0, 0])
 
     for (const glyph of positioned) {
+      const [a, b, c, d, x, y] = glyph.matrix
       const glyphTransform: Matrix = [
-        scale, 0, 0, -scale,
-        (glyph.x - minX) * scale - width / 2,
-        (glyph.y - minY) * scale - height / 2,
+        a * scale, b * scale, c * scale, d * scale,
+        (x - minX) * scale - width / 2,
+        (y - minY) * scale - height / 2,
       ]
       const matrix = multiply(transform, glyphTransform)
       glyphs.push({ path: glyph.path, matrix, color: layer.color, opacity: layer.opacity })
       let cursor = { x: 0, y: 0 }
       let start = cursor
-      for (const command of glyph.commands) {
+      for (const command of glyph.shape.commands) {
         const points: { x: number; y: number }[] = []
         for (let index = 0; index < command.args.length; index += 2) {
           const x = command.args[index]

@@ -1,8 +1,14 @@
 import { ConflictException } from '@nestjs/common'
 import type { MallItem } from '@toprefs-customizer/contracts'
 import { objectValue } from '@toprefs-customizer/design-core'
+import { eq, inArray } from 'drizzle-orm'
+import { products } from './tables'
 
 export const LOCAL_SOURCE = 'tmart-local'
+export const PRACTICE_SOURCE = 'practice-draft'
+export function catalogSource(practice = false) {
+  return practice ? inArray(products.source, [LOCAL_SOURCE, PRACTICE_SOURCE]) : eq(products.source, LOCAL_SOURCE)
+}
 function text(value: unknown): string {
   if (typeof value !== 'string') throw new Error('invalid product field')
   return value.trim()

@@ -1,3 +1,4 @@
+import { practiceInput } from './practice-input'
 import { createHash, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { once } from 'node:events'
@@ -23,14 +24,14 @@ function user(row: Account) {
     membership: row.membership && { ...row.membership, tier: row.membership.active ? 'practice' : null } }
 }
 
-async function seed(db: DatabaseService['db']) {
+export async function seed(db: DatabaseService['db']) {
   const fixtures = loadMall(undefined, true).accounts
   await db.transaction(async tx => {
     for (const [id, legacy] of practiceIds) {
       const fixture = fixtures.find(entry => entry.id === legacy)
       if (!fixture) throw new Error('未登记的练习编号')
       const salt = randomBytes(16).toString('hex')
-      const hash = await derive(fixture.login + '-test', salt, 64)
+      const hash = await derive(practiceInput(fixture.login).password, salt, 64)
       await tx.insert(accounts).values({ id, legacy, username: fixture.login, displayName: fixture.name,
         membership: membership(fixture.membership), enabled: fixture.state !== 'disabled',
         email: fixture.login + '@example.invalid', verifiedPhone: '19900000' + id,

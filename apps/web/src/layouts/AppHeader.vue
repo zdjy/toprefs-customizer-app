@@ -44,14 +44,14 @@ watch([desktop, () => route.fullPath], () => {
 </script>
 <template>
   <header class="sticky top-0 z-40 bg-card/95 backdrop-blur-md border-b border-border/80 shadow-[0_2px_14px_rgba(0,0,0,0.04)]" @keydown.esc="closeSearch(true)">
-    <div class="mx-auto flex h-14 xl:h-20 w-full max-w-7xl items-center gap-4 xl:gap-6 px-4 xl:px-6 2xl:max-w-[1440px]">
+    <div class="mx-auto flex h-14 xl:h-16 w-full max-w-7xl items-center gap-4 xl:gap-5 px-4 xl:px-6">
       <RouterLink
         to="/products"
         data-testid="brand"
-        class="group flex shrink-0 items-center gap-2.5 py-2 transition-all duration-200 hover:opacity-80"
+        class="group flex min-h-11 shrink-0 items-center gap-2.5 py-2 transition-all duration-200 hover:opacity-80"
         aria-label="鼎裁商城"
       >
-        <img src="/tmart-logo.svg" alt="鼎裁商城" class="h-7 xl:h-9 w-auto transition-transform duration-300 group-hover:scale-[1.02]" />
+        <img src="/tmart-logo.svg" alt="鼎裁商城" class="h-6 xl:h-7 w-auto transition-transform duration-300 group-hover:scale-[1.02]" />
       </RouterLink>
       <div v-if="desktop" class="h-7 w-px bg-border/60" aria-hidden="true" />
       <AppHeaderNav v-if="desktop" layout="row" class="shrink-0" />

@@ -46,7 +46,10 @@ async function render() {
       groups.push('</g>')
     }
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}">${groups.join('')}</svg>`
-    await sharp(photo.data).flatten({ background: document.color }).composite([{ input: Buffer.from(svg) }]).withIccProfile('srgb').png().toFile(file(`face-${index}.png`))
+    const background = input.facePhotos === true && index > 0
+      ? await sharp(file('product-' + index)).resize(width, height).png().toBuffer()
+      : photo.data
+    await sharp(background).flatten({ background: document.color }).composite([{ input: Buffer.from(svg) }]).withIccProfile('srgb').png().toFile(file(`face-${index}.png`))
   }
   const columns = Math.ceil(Math.sqrt(faces.length))
   const rows = Math.ceil(faces.length / columns)

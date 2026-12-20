@@ -1,0 +1,1 @@
+ALTER TABLE "practice_audit" ADD COLUMN "reason" text;

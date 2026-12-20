@@ -17,6 +17,8 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-hover: var(--primary-hover);
+  --color-primary-soft: var(--primary-soft);
+  --color-primary-border: var(--primary-border);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -25,7 +27,14 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-warn-border: var(--warn-border);
+  --color-ok: var(--ok);
+  --color-ok-soft: var(--ok-soft);
+  --color-ok-border: var(--ok-border);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-workspace: var(--workspace);
@@ -46,20 +55,43 @@
   --popover-foreground: #171717;
   --primary: #c7000b;
   --primary-hover: #a90009;
+  --primary-soft: #fdf2f2;
+  --primary-border: #f3c4c7;
   --primary-foreground: #ffffff;
-  --secondary: #f7f7f7;
-  --secondary-foreground: #3d3f42;
-  --muted: #f2f2f2;
-  --muted-foreground: #6f6f6f;
-  --accent: #f2f2f2;
-  --accent-foreground: #171717;
+  --secondary: #f5f6f8;
+  --secondary-foreground: #3f3f46;
+  --muted: #f0f0f2;
+  --muted-foreground: #636369;
+  --accent: #f0f0f2;
+  --accent-foreground: #141414;
   --destructive: #a4000b;
-  --border: #ebebeb;
-  --input: #8f8f8f;
+  --warn: #8a5a00;
+  --warn-soft: #fdf6e7;
+  --warn-border: #e9d19f;
+  --ok: #1f7a4d;
+  --ok-soft: #eef6f1;
+  --ok-border: #b8dec7;
+  --border: #e6e6e8;
+  --border-strong: #c8c8cf;
+  --input: #82828a;
   --ring: #a4000b;
   --radius: 0.625rem;
   --workspace: #ededed;
   --dot: #d0d0d0;
+  --studio-stage: #f8f9fb;
+  --studio-stage-end: #f1f3f7;
+  --studio-dot: #cdced4;
+  --studio-band-top: #ffffff;
+  --studio-band-bottom: #f6f7fa;
+  --studio-band-line: #e2e3e8;
+  --studio-court-grid: #e4e6ec;
+  --studio-court-line: #d5d8e2;
+  --studio-court-fill: #eef0f5;
+  --studio-court-tick: #c8ccd8;
+  --shadow-card: 0 1px 2px rgb(20 20 20 / 3%);
+  --shadow-card-hover: 0 12px 28px -8px rgb(20 20 20 / 9%), 0 2px 6px -1px rgb(20 20 20 / 4%);
+  --shadow-popover: 0 16px 38px -10px rgb(20 20 20 / 16%), 0 2px 8px rgb(20 20 20 / 6%);
+  --shadow-login: 0 12px 48px rgb(36 53 67 / 8%), 0 2px 10px rgb(36 53 67 / 4%);
   --canvas-label: #555555;
   --artboard-line: #8f8f8f;
   --artboard-shadow: 0 2px 4px rgb(0 0 0 / 6%), 0 14px 34px rgb(0 0 0 / 12%);
@@ -82,6 +114,8 @@
 
 /* L15: the court enters once, independently of the controls. */
 .login-surface { background: linear-gradient(125deg, #eef2f5, #fafbfc 50%, #edf1f4); }
+.login-card { box-shadow: var(--shadow-login); }
+.login-dialog { box-shadow: var(--shadow-popover); }
 .login-court { top: 0; right: 0; width: min(43vw, 610px); color: #c7d4de; }
 .court-paint { fill: #e7edf1; }
 .court-rim { stroke: #f99d65; }
@@ -101,13 +135,104 @@
   background-size: 16px 16px;
 }
 
-@layer base {
-  * {
-    @apply border-border outline-ring/50;
+/* Studio Archive (My Designs): two-zone architectural light canvas and plinth surfaces. */
+.studio-gallery-page {
+  background-color: #f0f1f4;
+  background-image:
+    radial-gradient(ellipse 72% 380px at 18% 210px, rgb(255 255 255 / 82%) 0%, rgb(255 255 255 / 0%) 70%),
+    radial-gradient(ellipse 56% 320px at 88% 240px, rgb(226 230 238 / 55%) 0%, rgb(226 230 238 / 0%) 72%),
+    linear-gradient(180deg, #edeff3 0%, #f3f4f7 52%, #eceef2 100%);
+}
+.studio-band {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(180deg, var(--studio-band-top) 0%, var(--studio-band-bottom) 100%);
+  border-bottom: 1px solid var(--studio-band-line);
+  box-shadow: 0 1px 0 rgb(255 255 255 / 85%);
+}
+.studio-band-art {
+  position: absolute;
+  top: -12px;
+  right: max(0px, calc((100% - 80rem) / 2 + 4rem));
+  width: 580px;
+  height: 260px;
+  pointer-events: none;
+  user-select: none;
+  opacity: 0.92;
+  mask-image: linear-gradient(to left, rgb(0 0 0 / 95%) 35%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to left, rgb(0 0 0 / 95%) 35%, transparent 100%);
+}
+@media (width < 640px) {
+  .studio-band-art {
+    width: 280px;
+    right: -44px;
+    opacity: 0.45;
   }
-  body {
-    @apply bg-background text-foreground;
+}
+.studio-court-grid { stroke: var(--studio-court-grid); }
+.studio-court-line { stroke: var(--studio-court-line); }
+.studio-court-fill { fill: var(--studio-court-fill); fill-opacity: 0.55; stroke: var(--studio-court-line); }
+.studio-court-tick { stroke: var(--studio-court-tick); }
+.studio-court-accent-dot { fill: var(--primary); fill-opacity: 0.24; }
+.studio-court-accent-line { stroke: var(--primary); stroke-opacity: 0.18; }
+
+.studio-card {
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--feedback-time) var(--feedback-ease), box-shadow var(--feedback-time) var(--feedback-ease);
+}
+.studio-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-card-hover);
+}
+.studio-plinth {
+  background: linear-gradient(180deg, var(--studio-stage) 0%, var(--studio-stage-end) 100%);
+}
+.studio-plinth-mini {
+  background: linear-gradient(180deg, var(--studio-stage) 0%, var(--studio-stage-end) 100%);
+}
+.studio-search::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+.studio-artwork {
+  mix-blend-mode: multiply;
+  transition: transform 240ms var(--feedback-ease), opacity var(--feedback-time) var(--feedback-ease);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .studio-card:hover .studio-artwork {
+    transform: scale(1.035);
   }
+}
+.studio-popover {
+  box-shadow: var(--shadow-popover);
+}
+.studio-progress {
+  appearance: none;
+  border: 1px solid var(--input);
+  background: var(--secondary);
+  overflow: hidden;
+}
+.studio-progress::-webkit-progress-bar { background: var(--secondary); }
+.studio-progress::-webkit-progress-value { background: var(--foreground); border-radius: 999px; }
+.studio-progress::-moz-progress-bar { background: var(--foreground); border-radius: 999px; }
+.studio-progress.is-warn::-webkit-progress-value { background: var(--warn); }
+.studio-progress.is-warn::-moz-progress-bar { background: var(--warn); }
+.studio-progress.is-full::-webkit-progress-value { background: var(--primary); }
+.studio-progress.is-full::-moz-progress-bar { background: var(--primary); }
+
+/* Admin Operations Console: restrained architectural band and table surface. */
+.admin-band {
+  background: linear-gradient(180deg, var(--studio-band-top) 0%, var(--studio-band-bottom) 100%);
+  border-bottom: 1px solid var(--studio-band-line);
+}
+.admin-surface {
+  box-shadow: var(--shadow-card);
+}
+.admin-tabs {
+  scrollbar-width: none;
+}
+.admin-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 /* Shared feedback: the canvas and static sign-in surface opt out. */
@@ -132,6 +257,8 @@ html:has(dialog:modal) { overflow: hidden; }
   dialog[data-layer]:not([open]), .feedback-enter-from, .feedback-leave-to {
     opacity: 0;
     transform: var(--feedback-from, translateY(.375rem));
+  }
+  dialog[data-layer]:not([open]), .feedback-leave-to {
     pointer-events: none;
   }
   @starting-style {

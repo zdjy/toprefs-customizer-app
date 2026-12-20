@@ -57,8 +57,9 @@ export class DesignsController {
     return this.service.save(await this.owner(headers, true), body, identifier(id), req.url?.startsWith('/api/v2/'))
   }
   @Get('design-usage')
-  async usage(@Headers() headers: IncomingHttpHeaders) {
-    return this.service.usage(await this.owner(headers))
+  async usage(@Headers() headers: IncomingHttpHeaders, @Req() req: IncomingMessage) {
+    const usage = await this.service.usage(await this.owner(headers))
+    return this.settings.practiceAdmin && req.url?.startsWith('/api/v2/') ? { ...usage, trashEnabled: true } : usage
   }
   @Get('designs')
   async list(@Req() req: IncomingMessage, @Headers() headers: IncomingHttpHeaders) { return this.service.list(await this.owner(headers), req.url?.startsWith('/api/v2/')) }

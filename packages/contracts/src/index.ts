@@ -50,6 +50,26 @@ export interface ApiErrorEnvelope {
 
 export type ApiEnvelope<T> = ApiSuccessEnvelope<T> | ApiErrorEnvelope
 
+export * from './admin'
+export interface TrashEntry {
+  designId: string
+  designName: string | null
+  generation: number
+  revision: number
+  account?: number
+  source: 'customer' | 'admin'
+  deletedAt: string
+  expiresAt: string
+  expired: boolean
+  canRestore: boolean
+  used: number
+  limit: number
+}
+export interface TrashReceipt {
+  operationId: string
+  status: 'succeeded' | 'full' | 'expired' | 'unknown'
+}
+
 export interface ControlRequest {
   operationId: string
   action: 'grant' | 'revoke'
@@ -75,6 +95,7 @@ export interface MallItem {
   id: string
   name: string
   image: string
+  faceImages?: string[]
   price?: string | null
   salePrice?: string | null
   originalPrice?: string | null

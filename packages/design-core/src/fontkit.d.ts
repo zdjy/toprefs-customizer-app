@@ -4,10 +4,16 @@ declare module 'fontkit' {
     command: 'moveTo' | 'lineTo' | 'quadraticCurveTo' | 'bezierCurveTo' | 'closePath'
     args: number[]
   }
+  export interface GlyphPath {
+    toSVG(): string
+    commands: PathCommand[]
+    transform(...matrix: [number, number, number, number, number, number]): GlyphPath
+    bbox: { minX: number; minY: number; maxX: number; maxY: number }
+  }
   interface Glyph {
     id: number
-    path: { toSVG(): string; commands: PathCommand[] }
-    bbox: { minX: number; minY: number; maxX: number; maxY: number }
+    path: GlyphPath
+    bbox: GlyphPath['bbox']
   }
   interface Font {
     unitsPerEm: number

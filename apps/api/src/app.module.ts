@@ -1,3 +1,13 @@
+import { TrashController } from './designs/trash'
+import { AdminDesignsController } from './admin/designs'
+import { PolicyService } from './admin/policy'
+import { DraftController, PolicyController } from './admin/draft-controller'
+import { AvailabilityService } from './admin/availability'
+import { PublicationService } from './admin/publication'
+import { DraftService } from './admin/drafts'
+import { DraftMedia } from './admin/draft-media'
+import { AdminController } from './admin/controller'
+import { AdminAccessService } from './admin/access'
 import { EffectsService } from './effects/service'
 import { EffectsController } from './effects/controller'
 import { ControlController } from './control/control.controller'
@@ -16,6 +26,7 @@ import { SessionController } from './session/session.controller'
 import { DesignsController } from './designs/controller'
 import { DesignsService } from './designs/service'
 import { CatalogService } from './catalog/service'
+import { ListingController, ListingEvents } from './catalog/listing'
 import { CatalogController } from './catalog/controller'
 import { ProductsController } from './products/products.controller'
 
@@ -23,12 +34,19 @@ import { IdentityService } from './session/identity'
 import { MallController } from './mall/mall.controller'
 
 @Module({
-  controllers: [EffectsController, ControlController, HealthController, TextCheckController, ProductsController, CatalogController, DesignsController, process.env.ENABLE_MALL_MOCK === '1' ? MallController : SessionController],
+  controllers: [TrashController, PolicyController, DraftController, AdminController, AdminDesignsController, EffectsController, ControlController, HealthController, TextCheckController, ProductsController, ListingController, CatalogController, DesignsController, process.env.ENABLE_MALL_MOCK === '1' ? MallController : SessionController],
   providers: [
+    DraftService,
+    AvailabilityService,
+    PublicationService,
+    DraftMedia,
+    PolicyService,
+    AdminAccessService,
     IdentityService,
     EffectsService,
     DesignsService,
     CatalogService,
+    ListingEvents,
     ControlService,
     { provide: API_SETTINGS, useFactory: () => loadApiSettings() },
     { provide: APP_INTERCEPTOR, useClass: ApiEnvelopeInterceptor },

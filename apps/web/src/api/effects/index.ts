@@ -1,7 +1,7 @@
 import type { EffectRequest, ExportJob } from '@toprefs-customizer/contracts'
 import { objectValue, onlyFields } from '@toprefs-customizer/design-core'
 import { request, requestBinary } from '../client'
-import { headers, uuid } from '../designs'
+import { exportPath, headers, uuid } from '../designs'
 
 function parse(input: unknown, revision: number, id?: string): ExportJob {
   const row = objectValue(input)
@@ -25,14 +25,14 @@ function parse(input: unknown, revision: number, id?: string): ExportJob {
   return { jobId, status, revision, files }
 }
 
-export async function createEffect(owner: string, body: EffectRequest) {
-  return parse(await request('/v1/exports', { headers: headers(owner), method: 'POST', body }), body.revision)
+export async function createEffect(owner: string, body: EffectRequest, version?: number) {
+  return parse(await request(exportPath(version) + '/exports', { headers: headers(owner, version), method: 'POST', body }), body.revision)
 }
-export async function readEffect(owner: string, job: ExportJob) {
-  return parse(await request('/v1/exports/' + job.jobId, { headers: headers(owner) }), job.revision, job.jobId)
+export async function readEffect(owner: string, job: ExportJob, version?: number) {
+  return parse(await request(exportPath(version) + '/exports/' + job.jobId, { headers: headers(owner, version) }), job.revision, job.jobId)
 }
-export async function getEffect(owner: string, job: ExportJob, key: string, confirmed = false) {
-  const bytes = await requestBinary('/v1/exports/' + job.jobId + '/download', { method: 'POST', headers: headers(owner), body: { key, confirmed } })
+export async function getEffect(owner: string, job: ExportJob, key: string, confirmed = false, version?: number) {
+  const bytes = await requestBinary(exportPath(version) + '/exports/' + job.jobId + '/download', { method: 'POST', headers: headers(owner, version), body: { key, confirmed } })
   if (bytes.byteLength < 8 || new DataView(bytes).getUint32(0) !== 0x89504e47) throw Error('invalid png')
   return new Blob([bytes], { type: 'image/png' })
 }

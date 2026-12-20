@@ -32,3 +32,6 @@ export const records = pgTable('control_check_records', {
 
 export * from '../effects/table'
 export * from '../local-mall/tables'
+export * from '../admin/tables'
+export * from '../admin/draft-tables'
+export * from '../admin/publication-tables'

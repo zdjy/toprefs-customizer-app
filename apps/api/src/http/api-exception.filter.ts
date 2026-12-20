@@ -1,6 +1,7 @@
 import { ArgumentsHost, Catch, HttpException, Logger, type ExceptionFilter } from '@nestjs/common'
 import type { ApiErrorEnvelope } from '@toprefs-customizer/contracts'
 import { describeHttpError, resolveHttpStatus } from './error-response'
+import { DraftConflict, DraftError } from '../admin/draft-input'
 import { TextCheckError } from '../text-check/text-check.error'
 import { buildResponseMeta } from './response-meta'
 
@@ -22,8 +23,14 @@ export class ApiExceptionFilter implements ExceptionFilter {
     const meta = buildResponseMeta()
     const body: ApiErrorEnvelope = {
       ok: false,
-      error: exception instanceof TextCheckError
+      error: exception instanceof DraftConflict
+        ? { code: 'conflict', message: '其他窗口已保存更新', details: { reason: 'revision_conflict', currentRevision: exception.currentRevision } }
+        : exception instanceof DraftError
+          ? { code: 'invalid_request', message: exception.safeMessage, details: { reason: exception.field } }
+          : exception instanceof TextCheckError
         ? { code: 'invalid_request', message: exception.safeMessage, details: { reason: exception.reason } }
+        : exception instanceof HttpException && status === 503 && exception.message === 'product_image_missing'
+          ? { code: 'internal_error', message: '商品底图缺失或损坏，请联系管理员恢复原图', details: { reason: 'product_image_missing' } }
         : exception instanceof HttpException && status === 409 && exception.message === '请升级客户端'
           ? { code: 'conflict', message: '请升级客户端后再打开商品或设计', details: { reason: 'client_upgrade_required' } }
           : exception instanceof HttpException && status === 409 && ['revision_conflict', 'design_limit'].includes(exception.message)

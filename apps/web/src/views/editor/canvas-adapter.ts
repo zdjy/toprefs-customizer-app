@@ -12,7 +12,7 @@ function productBackdrop(image: Backdrop, region: DesignRegion, color: string) {
     const height = image.naturalHeight * scale
     const x = (width - region.widthMm) / 2
     const y = (height - region.heightMm) / 2
-    const art = new Konva.Image({ image, x: -x, y: -y, width, height, listening: false })
+    const art = new Konva.Image({ image, x: -x, y: -y, width, height, fill: color, listening: false })
     return { art, frame: { width, height, x, y } }
   }
   const shirt = image === 'shirt'

@@ -70,6 +70,13 @@ export async function generatePackage(directory: string, context: EditingContext
           }
           if (layer.kind === 'text') {
             if (!outline) throw Error('outline')
+            if (layer.paragraphSpacingPct) specification.text('段落间距：' + layer.paragraphSpacingPct + '%')
+            if (layer.letterSpacingPct) specification.text('文字间距：' + layer.letterSpacingPct + '%')
+            if (layer.slantDeg) specification.text('字体倾斜：' + layer.slantDeg + '°')
+            if (layer.curveDeg) {
+              const direction = layer.curveDeg > 0 ? '上拱 +' : '下弯 '
+              specification.text('变换前文字弯曲：' + direction + layer.curveDeg + '°')
+            }
             for (const glyph of outline.glyphs) {
               pdf.save().transform(...glyph.matrix).fillColor(glyph.color).fillOpacity(glyph.opacity).path(glyph.path).fill().restore()
             }

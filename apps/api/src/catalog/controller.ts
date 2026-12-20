@@ -15,5 +15,5 @@ export class CatalogController {
   photo(@Param('name') name: string) { return this.catalog.photo(name) }
   @Post('editing-contexts')
   @HttpCode(200)
-  open(@Req() req: IncomingMessage, @Body() body: unknown) { return this.catalog.open(body, req.url?.startsWith('/api/v2/')) }
+  open(@Req() req: IncomingMessage, @Body() body: unknown) { return this.catalog.open(body, req.url?.startsWith('/api/v2/'), req.headers) }
 }

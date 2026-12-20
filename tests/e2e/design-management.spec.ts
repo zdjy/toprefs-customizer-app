@@ -109,7 +109,7 @@ test('旧修订可放弃或另存，复制不自动保存，竞争最后一个�
     const library = await context.newPage()
     await library.goto('/my-designs')
     await expect(library.getByTestId('design-usage')).toHaveText('已用 100 / 100 份')
-    await expect(library.getByText(/保存份数已满/)).toBeVisible()
+    await expect(library.getByText('保存份数已达上限（100 / 100 份）', { exact: true })).toBeVisible()
     await library.getByRole('searchbox', { name: '搜索设计名称' }).fill('原始设计')
     await expect(library.getByTestId('design-usage')).toHaveText('已用 100 / 100 份')
     await expect(library.getByRole('main').getByRole('listitem').first()).toBeVisible()

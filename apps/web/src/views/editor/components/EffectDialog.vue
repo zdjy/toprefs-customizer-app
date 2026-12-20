@@ -1,16 +1,18 @@
 <script setup lang="ts">
+import { AlertCircle, AlertTriangle, CheckCircle2, Download, ImageDown, Loader2, X } from 'lucide-vue-next'
 import { ConfirmDialog, LoadingBlock } from '@/components/ui/feedback'
-import { nextTick, ref, onBeforeUnmount } from 'vue'
+import { computed, nextTick, ref, onBeforeUnmount } from 'vue'
 import { checkPrint, printJob, downloadPrint } from '@/api/effects/production'
 import type { ProductionRequest, ProductionJob, PrintCheck, EffectRequest, ExportJob } from '@toprefs-customizer/contracts'
 import { Button } from '@/components/ui/button'
 import type { useEditorStore } from '@/stores/editor'
 import { ApiRequestError } from '@/api/client'
 import { listDesigns, loadSavedDesign } from '@/api/designs/library'
+import { adminDesign, type Operator } from '@/api/admin'
 import { createEffect, getEffect, readEffect } from '@/api/effects'
 
-type SavedTarget = { owner: string; designId: string; revision: number; name: string }
-const { editor } = defineProps<{ editor?: ReturnType<typeof useEditorStore> }>()
+type SavedTarget = { owner: string; designId: string; revision: number; name: string; spec?: string; previewUrl?: string }
+const { editor, admin } = defineProps<{ admin?: Operator; editor?: ReturnType<typeof useEditorStore> }>()
 const emit = defineEmits<{ denied: [owner: string]; stale: [] }>()
 const selected = ref<SavedTarget>()
 const attemptedTarget = ref<SavedTarget>()
@@ -18,8 +20,7 @@ const stale = ref(false)
 
 function markReadOnly() {
   if (!editor) return
-  editor.readOnly = true
-  editor.saveMessage = '商品已下架，仅可查看'
+  editor.markUnavailable()
 }
 
 function denied(cause: unknown) {
@@ -51,7 +52,7 @@ onBeforeUnmount(close)
 async function refresh(token: number) {
   if (!input || token !== generation) return
   try {
-    const result = lastJob ? await readEffect(owner, lastJob) : await createEffect(owner, input)
+    const result = lastJob ? await readEffect(owner, lastJob, admin?.version) : await createEffect(owner, input, admin?.version)
     if (token !== generation) return
     lastJob = result
     job.value = result
@@ -102,7 +103,7 @@ async function preparePrint(token: number, savedConfirmed = false) {
   check.value = undefined
   message.value = '正在检查制版条件…'
   try {
-    const result = await checkPrint(target.owner, target.designId, target.revision, packageJob?.jobId)
+    const result = await checkPrint(target.owner, target.designId, target.revision, packageJob?.jobId, admin?.version)
     if (token !== generation) return
     if (!result.listed) {
       markReadOnly()
@@ -143,7 +144,7 @@ async function generatePrint(token: number) {
   pending.value = true
   message.value = '正在生成制版资料…'
   try {
-    const result = await printJob(printTarget.owner, printInput, packageJob?.jobId)
+    const result = await printJob(printTarget.owner, printInput, packageJob?.jobId, admin?.version)
     if (token !== generation) return
     packageJob = result
     if (result.status === 'queued' || result.status === 'running') {
@@ -179,7 +180,7 @@ async function printAction() {
   check.value = undefined
   ready.value = false
   try {
-    const archive = await downloadPrint(printTarget.owner, packageJob.jobId, receipt)
+    const archive = await downloadPrint(printTarget.owner, packageJob.jobId, receipt, admin?.version)
     if (token !== generation) return
     saveBlob(archive, packageJob.files[0].name)
     message.value = '已发起下载。再次下载时将重新检查。'
@@ -233,8 +234,8 @@ async function open(kind: 'effect' | 'production', saved?: SavedTarget, resume =
     const target = result
     attemptedTarget.value = target
     selected.value = target
-    const current = await loadSavedDesign(target.designId, target.owner)
-    const listing = resume ? (await listDesigns(target.owner)).find(item => item.id === target.designId) : undefined
+    const current = admin ? await adminDesign(admin, target.designId) : await loadSavedDesign(target.designId, target.owner)
+    const listing = admin ? current : resume ? (await listDesigns(target.owner)).find(item => item.id === target.designId) : undefined
     if (token !== generation) return false
     if (!current || (resume && (!listing || listing.revision < target.revision))) {
       if (editor) editor.saveMessage = '未能核对保存版本，请重试'
@@ -254,7 +255,7 @@ async function open(kind: 'effect' | 'production', saved?: SavedTarget, resume =
       }
       return false
     }
-    if (!resume && !printRetry && editor && current.contextId !== editor.contextId) {
+    if (!resume && !printRetry && editor && 'contextId' in current && current.contextId !== editor.contextId) {
       if (editor) {
         editor.saveMessage = '保存版本已变化，请核对设计后再下载。当前修改已保留。'
         close()
@@ -315,7 +316,7 @@ async function download(key: string) {
   let listingConfirmed = false
   try {
     if (selected.value) {
-      const designs = await listDesigns(selected.value.owner)
+      const designs = admin ? [await adminDesign(admin, selected.value.designId)] : await listDesigns(selected.value.owner)
       if (token !== generation) return
       const current = designs.find(item => item.id === selected.value?.designId)
       if (!current || current.revision < job.value.revision) throw new ApiRequestError('not_found', '设计不可用', 404, null)
@@ -326,7 +327,7 @@ async function download(key: string) {
         listingConfirmed = true
       }
     }
-    const blob = await getEffect(owner, job.value, key, listingConfirmed)
+    const blob = await getEffect(owner, job.value, key, listingConfirmed, admin?.version)
     if (token !== generation) return
     saveBlob(blob, `effect-v${job.value.revision}-${key}.png`)
   } catch (cause) {
@@ -353,38 +354,166 @@ function retry() {
   const target = canResumeRequest ? cachedTarget : attemptedTarget.value
   if (!target) return
   printRetry = production.value && canResumeRequest && Boolean(packageJob)
-  void open(production.value ? 'production' : 'effect', target, canResumeRequest)
+  void open(production.value ? 'production' : 'effect', target, canResumeRequest || (!!admin && targetVerified && targetMatches))
 }
+const statusTone = computed<'ok' | 'warn' | 'busy' | 'neutral'>(() => {
+  if (pending.value) return 'busy'
+  if (check.value?.risks.length) return 'warn'
+  if (ready.value || job.value?.status === 'succeeded' || message.value.includes('通过') || message.value.includes('已发起下载')) {
+    return 'ok'
+  }
+  return 'neutral'
+})
+
 defineExpose({ open })
 </script>
 
 <template>
   <ConfirmDialog ref="decision" />
-  <dialog data-layer="dialog" ref="dialog" aria-labelledby="effect-title" class="m-auto max-h-[85dvh] w-11/12 max-w-md overflow-auto rounded-xl border bg-card p-5 text-card-foreground backdrop:bg-black/40" @cancel.prevent="close">
-    <h2 id="effect-title" class="text-lg font-semibold">{{ production ? '制版资料 ZIP（练习）' : '下载效果图' }}</h2>
-    <p v-if="selected" class="mt-2 text-sm wrap-anywhere">{{ editor ? '下载目标：' : selected.name + ' · ' }}已保存的第 {{ selected.revision }} 版</p>
-    <p v-if="production" class="my-2 text-sm">练习，禁止投产</p>
-    <ul v-if="check?.risks.length" class="divide-y text-sm">
-      <li v-for="(risk, index) in check.risks" :key="index" class="py-2">
-        {{ risk.face }} · {{ risk.region }} · 图层 {{ risk.layer }}
-        <p :class="risk.level === 'very-low' ? 'font-semibold text-destructive' : 'text-muted-foreground'">
-          {{ risk.level === 'very-low' ? '严重不足' : '清晰度不足' }} · {{ Math.floor(risk.ppi * 10) / 10 }} PPI
+  <dialog
+    ref="dialog"
+    data-layer="dialog"
+    aria-labelledby="effect-title"
+    class="login-dialog m-auto max-h-[85dvh] w-11/12 max-w-md overflow-auto rounded-2xl border border-border bg-card p-5 text-card-foreground backdrop:bg-black/40"
+    @click.self="close"
+    @cancel.prevent="close"
+  >
+    <div class="flex items-start justify-between gap-3">
+      <div class="min-w-0">
+        <h2 id="effect-title" class="text-lg font-semibold tracking-tight text-foreground">
+          {{ production ? '制版资料 ZIP（练习）' : '下载效果图' }}
+        </h2>
+      </div>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon"
+        aria-label="关闭弹窗"
+        title="关闭"
+        class="-mt-1.5 -mr-1.5 size-11 shrink-0 rounded-lg text-secondary-foreground hover:bg-secondary hover:text-foreground"
+        @click="close"
+      >
+        <X class="size-4.5" aria-hidden="true" />
+      </Button>
+    </div>
+
+    <div
+      v-if="selected"
+      class="mt-3 flex items-center gap-3 rounded-xl border border-border bg-secondary/60 p-2.5"
+    >
+      <div
+        v-if="selected.previewUrl"
+        class="studio-plinth-mini grid size-12 shrink-0 place-items-center overflow-hidden rounded-lg border border-border p-1"
+      >
+        <img
+          :src="selected.previewUrl"
+          alt=""
+          width="44"
+          height="44"
+          class="studio-artwork size-full object-contain"
+        />
+      </div>
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <p v-if="!editor" class="min-w-0 truncate text-sm font-semibold text-foreground">
+            {{ selected.name }}
+          </p>
+          <span class="shrink-0 rounded-md border border-border-strong bg-card px-1.5 py-0.5 text-xs font-medium tabular-nums text-foreground">
+            {{ editor ? '下载目标：' : '' }}已保存的第 {{ selected.revision }} 版
+          </span>
+        </div>
+        <p v-if="selected.spec" class="mt-1 truncate text-xs text-secondary-foreground">
+          {{ selected.spec }}
         </p>
-      </li>
-    </ul>
-    <p role="status" class="my-3 text-sm text-muted-foreground">{{ message }}</p>
-    <LoadingBlock :busy="pending && job?.status !== 'succeeded'" />
-    <p v-if="error" role="alert" class="my-3 text-sm">{{ error }}</p>
-    <div v-if="job?.status === 'succeeded' && !error" class="divide-y">
-      <div v-for="file in job.files" :key="file.key" class="flex items-center justify-between gap-3 py-2">
-        <div><p class="font-medium">{{ file.name }}</p><p class="text-xs text-muted-foreground">PNG · {{ file.width }} × {{ file.height }}</p></div>
-        <Button :aria-label="'下载' + file.name" :disabled="pending" variant="outline" class="min-h-11" @click="download(file.key)">下载</Button>
       </div>
     </div>
-    <div class="mt-4 flex justify-end gap-2">
-      <Button variant="ghost" @click="close">{{ editor ? '返回编辑' : '返回列表' }}</Button>
-      <Button v-if="error && !stale" @click="retry">重试</Button>
-      <Button v-else-if="!error && production && !pending" @click="printAction">
+
+    <div
+      v-if="production"
+      class="mt-3 flex items-start gap-2 rounded-lg border border-warn-border bg-warn-soft px-3 py-2 text-xs text-warn"
+    >
+      <AlertTriangle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <p class="leading-relaxed font-medium">练习，禁止投产 · 供人工审稿制版，生产前需校色或打样。</p>
+    </div>
+
+    <ul
+      v-if="check?.risks.length"
+      class="mt-3 divide-y divide-border rounded-xl border border-warn-border bg-card text-sm"
+    >
+      <li v-for="(risk, index) in check.risks" :key="index" class="flex items-start justify-between gap-2.5 px-3 py-2.5">
+        <div class="min-w-0">
+          <p class="font-medium text-foreground">{{ risk.face }} · {{ risk.region }} · 图层 {{ risk.layer }}</p>
+          <p class="mt-0.5 text-xs tabular-nums text-muted-foreground">
+            有效清晰度 {{ Math.floor(risk.ppi * 10) / 10 }} PPI
+          </p>
+        </div>
+        <span
+          :class="[
+            'inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-semibold',
+            risk.level === 'very-low'
+              ? 'border-primary-border bg-primary-soft text-primary'
+              : 'border-warn-border bg-warn-soft text-warn',
+          ]"
+        >
+          <AlertCircle v-if="risk.level === 'very-low'" class="size-3.5" aria-hidden="true" />
+          <AlertTriangle v-else class="size-3.5" aria-hidden="true" />
+          {{ risk.level === 'very-low' ? '严重不足' : '清晰度不足' }}
+        </span>
+      </li>
+    </ul>
+
+    <div
+      v-if="message"
+      role="status"
+      :class="[
+        'mt-3 flex items-start gap-2 rounded-lg border px-3 py-2.5 text-sm',
+        statusTone === 'ok'
+          ? 'border-ok-border bg-ok-soft text-ok'
+          : statusTone === 'warn'
+            ? 'border-warn-border bg-warn-soft text-warn'
+            : 'border-border bg-secondary text-secondary-foreground',
+      ]"
+    >
+      <CheckCircle2 v-if="statusTone === 'ok'" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <AlertTriangle v-else-if="statusTone === 'warn'" class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <Loader2 v-else-if="statusTone === 'busy'" class="mt-0.5 size-4 shrink-0 motion-safe:animate-spin" aria-hidden="true" />
+      <span class="min-w-0 font-medium">{{ message }}</span>
+    </div>
+    <p v-else role="status" class="sr-only" />
+
+    <LoadingBlock :busy="pending && job?.status !== 'succeeded'" class="mt-3" />
+
+    <div
+      v-if="error"
+      role="alert"
+      class="mt-3 flex items-start gap-2 rounded-lg border border-primary-border bg-primary-soft px-3 py-2.5 text-sm text-primary"
+    >
+      <AlertCircle class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+      <span class="min-w-0 font-medium">{{ error }}</span>
+    </div>
+
+    <div v-if="job?.status === 'succeeded' && !error" class="mt-3 divide-y divide-border rounded-xl border border-border">
+      <div v-for="file in job.files" :key="file.key" class="flex items-center justify-between gap-3 px-3 py-2.5">
+        <div class="flex min-w-0 items-center gap-2.5">
+          <div class="grid size-9 shrink-0 place-items-center rounded-lg bg-secondary text-secondary-foreground">
+            <ImageDown class="size-4" aria-hidden="true" />
+          </div>
+          <div class="min-w-0">
+            <p class="truncate text-sm font-medium text-foreground">{{ file.name }}</p>
+            <p class="text-xs tabular-nums text-muted-foreground">PNG · {{ file.width }} × {{ file.height }}</p>
+          </div>
+        </div>
+        <Button :aria-label="'下载' + file.name" :disabled="pending" variant="outline" class="min-h-11 shrink-0 gap-1.5 px-3" @click="download(file.key)">
+          <Download class="size-3.5" aria-hidden="true" />
+          下载
+        </Button>
+      </div>
+    </div>
+
+    <div class="mt-5 flex flex-wrap justify-end gap-2 border-t border-border pt-4">
+      <Button variant="ghost" class="min-h-11" @click="close">{{ editor ? '返回编辑' : '返回列表' }}</Button>
+      <Button v-if="error && !stale" class="min-h-11" @click="retry">重试</Button>
+      <Button v-else-if="!error && production && !pending" class="min-h-11" @click="printAction">
         <template v-if="ready">下载制版 ZIP</template>
         <template v-else-if="!check">重新检查</template>
         <template v-else-if="check.risks.length">确认风险并继续</template>

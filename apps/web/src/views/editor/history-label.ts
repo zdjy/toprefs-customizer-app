@@ -44,7 +44,16 @@ export function describeStep({ action, before, after }: HistoryStep, regions: Ma
     return { title: (to > from ? '上移' : '下移') + type + name, detail: `第 ${from + 1} 层 → 第 ${to + 1} 层`, target }
   }
   const changes: { title: string; value: string }[] = []
+  let typographyChanged = false
   if (previous.kind === 'text' && next.kind === 'text') {
+    for (const [key, title, unit] of [
+      ['paragraphSpacingPct', '调整段落间距', '%'], ['letterSpacingPct', '调整文字间距', '%'],
+      ['slantDeg', '调整字体倾斜', '°'], ['curveDeg', '调整文字弯曲', '°'],
+    ] as const) {
+      if (previous[key] === next[key]) continue
+      typographyChanged = true
+      changes.push({ title, value: (previous[key] ?? 0) + unit + ' → ' + (next[key] ?? 0) + unit })
+    }
     if (previous.text !== next.text) changes.push({ title: '修改文字', value: textChange(previous.text, next.text) })
     if (previous.fontSizeMm !== next.fontSizeMm) {
       changes.push({ title: '修改文字大小', value: `${previous.fontSizeMm} → ${next.fontSizeMm} mm` })
@@ -65,7 +74,7 @@ export function describeStep({ action, before, after }: HistoryStep, regions: Ma
       changes.push({ title: `${axis === 'flipX' ? '水平' : '垂直'}翻转${type}`, value: next[axis] ? '关 → 开' : '开 → 关' })
     }
   }
-  if (previous.xMm !== next.xMm || previous.yMm !== next.yMm) {
+  if (!typographyChanged && (previous.xMm !== next.xMm || previous.yMm !== next.yMm)) {
     const title = action.kind === 'edit' ? `修改${type}位置` : `${type}对齐 · ${alignments[action.kind]}`
     changes.push({ title, value: `${position(previous)} → ${position(next)} mm` })
   }

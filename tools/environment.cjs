@@ -7,6 +7,7 @@ const defaults = {
   CLOSED_DB_PORT: '55439', DB_HOST: '127.0.0.1', DB_PORT: '55432', DB_NAME: 'customizer',
   DB_USER: 'customizer', TEST_DB_PORT: '55433', TEST_DB_NAME: 'customizer_test',
   ENABLE_MALL_MOCK: '0', ENABLE_PRODUCT_CATALOG: '0', ENABLE_TECHNICAL_CHECKS: '0',
+  ENABLE_PRACTICE_ADMIN: '0',
 }
 const flags = Object.keys(defaults).filter(key => key.startsWith('ENABLE_'))
 const keys = [...Object.keys(defaults), 'DB_PASSWORD', 'DATABASE_URL', 'HOST', 'API_HOST', 'WEB_HOST',

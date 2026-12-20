@@ -6,8 +6,11 @@ export async function identity() {
   const state = await session(AbortSignal.timeout(15000))
   return state.status === 'authenticated' ? state.id : ''
 }
-export function headers(owner: string) {
-  return { 'X-Mall-Action': 'same-origin', 'X-Expected-Account': owner }
+export function exportPath(version?: number) {
+  return version === undefined ? '/v1' : '/v1/admin'
+}
+export function headers(owner: string, version?: number) {
+  return { ...(version === undefined ? {} : { 'X-Admin-Version': String(version) }), 'X-Mall-Action': 'same-origin', 'X-Expected-Account': owner }
 }
 export function uuid(input: unknown): string {
   if (typeof input !== 'string' || !/^[a-f0-9-]{36}$/.test(input)) throw new Error('编号无效')
@@ -38,7 +41,7 @@ export async function persist(owner: string, id: string, snapshot: Snapshot, que
   const result = queryOnly ? await lookup() : await request('/v2/designs' + (id ? '/' + uuid(id) : ''), {
     method: id ? 'PUT' : 'POST', headers: headers(owner), body: snapshot,
   }).catch(error => {
-    if (error instanceof ApiRequestError && error.status && error.status < 500) throw error
+    if (error instanceof ApiRequestError && (error.reason === 'product_image_missing' || (error.status && error.status < 500))) throw error
     return lookup()
   })
   if (result === undefined) return null

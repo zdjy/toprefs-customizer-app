@@ -1,10 +1,9 @@
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException, StreamableFile } from '@nestjs/common'
 import { and, eq, gt, inArray, lt, sql } from 'drizzle-orm'
-import { execFile } from 'node:child_process'
+import { renderWorker } from './render-worker'
 import { createHash } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { promisify } from 'node:util'
 import sharp from 'sharp'
 import type { EffectRequest, ExportJob, ProductionRequest, ProductionJob } from '@toprefs-customizer/contracts'
 import { generator, verifyPackage } from './verify-package'
@@ -12,15 +11,16 @@ import { PrintChecks, printRisks } from './checks'
 import { parseEditingContext, SAMPLE_FONT } from '@toprefs-customizer/design-core'
 import { DatabaseService } from '../database/database.service'
 import { API_SETTINGS, type ApiSettings } from '../config/settings'
-import { assets, designs, references, revisions } from '../designs/tables'
+import { visibleDesign } from '../designs/visibility'
+import { activeDesign, assets, designs, references, revisions } from '../designs/tables'
 import { identifier, uuid } from '../designs/identifier'
 import { contexts, products, versions, variants } from '../catalog/tables'
-import { LOCAL_SOURCE } from '../catalog/adapter'
+import { catalogSource } from '../catalog/adapter'
 import { jobs } from './table'
 
-const execute = promisify(execFile)
 const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 type Job = typeof jobs.$inferSelect
+type Authorize = (tx?: Pick<DatabaseService['db'], 'select' | 'insert' | 'execute'>) => Promise<string>
 type Thumbnail = { owner: string; designId: string; revisionId: string; revision: number }
 
 function thumbnailMarker(designId: string, stageName: string) {
@@ -85,7 +85,7 @@ export class EffectsService {
       const inputs = await this.inputs(owner, revisionId)
       await this.render(stage, inputs, { thumbnail: true })
       const [current] = await this.database.db.select({ id: designs.id }).from(designs)
-        .where(and(eq(designs.id, designId), eq(designs.owner, owner), eq(designs.revision, revision)))
+        .where(and(eq(designs.id, designId), eq(designs.owner, owner), await visibleDesign(this.database.db, this.settings, owner, designId), eq(designs.revision, revision)))
       if (!current) return
       // Publish only a complete PNG. A revision-specific key also isolates any late result.
       const name = revisionId + '.png'
@@ -104,7 +104,7 @@ export class EffectsService {
       .filter(id => uuid.test(id))
     if (!ids.length) return
     const stale = await this.database.db.select({ id: revisions.id }).from(revisions)
-      .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, revisions.owner)))
+      .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, revisions.owner), activeDesign))
       .where(and(eq(designs.id, designId), inArray(revisions.id, ids), lt(revisions.revision, designs.revision)))
     for (const { id } of stale) await rm(path.join(dir, id + '.png'), { force: true })
   }
@@ -118,7 +118,7 @@ export class EffectsService {
       if (!files.some(file => file.name === marker)) return
       if (!files.every(file => file.isFile() && (
         file.name === marker ||
-        /^(product|input\.json|overview\.png|face-\d+\.png)$/.test(file.name) ||
+        /^(product(?:-\d+)?|input\.json|overview\.png|face-\d+\.png)$/.test(file.name) ||
         (file.name.startsWith('asset-') && uuid.test(file.name.slice(6)))
       ))) {
         this.logger.warn('thumbnail_cleanup_unrecognized_file')
@@ -161,19 +161,31 @@ export class EffectsService {
     }
   }
 
-  async check(owner: string, designId: string, body: unknown) {
+  private async canRetry(db: Pick<DatabaseService['db'], 'select'>, requester: string, revisionId: string, production: boolean) {
+    if (!requester.startsWith('admin:')) return false
+    const [failed] = await db.select({ id: jobs.id }).from(jobs).where(and(
+      eq(jobs.owner, requester), eq(jobs.revisionId, revisionId), eq(jobs.status, 'failed'),
+      production ? sql`${jobs.production} is not null` : sql`${jobs.production} is null`,
+      gt(jobs.expires, new Date()),
+    )).limit(1)
+    return !!failed
+  }
+
+  async check(owner: string, designId: string, body: unknown, requester = owner) {
     if (!body || typeof body !== 'object' || !('purpose' in body) || body.purpose !== 'production' ||
       !('revision' in body) || typeof body.revision !== 'number' || !Number.isSafeInteger(body.revision) ||
       Object.keys(body).some(key => !['purpose', 'revision', 'jobId'].includes(key))) throw new BadRequestException()
     const jobId = 'jobId' in body ? identifier(body.jobId) : undefined
     const [saved] = await this.database.db.select({ id: revisions.id, current: designs.revision }).from(revisions)
-      .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, owner)))
+      .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, owner), await visibleDesign(this.database.db, this.settings, owner)))
       .where(and(eq(revisions.owner, owner), eq(revisions.design, designId), eq(revisions.revision, body.revision)))
     if (!saved) throw new NotFoundException()
     if (jobId) {
-      const { job } = await this.owned(owner, jobId)
+      const { job } = await this.owned(requester, jobId)
       if (!job.production || job.revisionId !== saved.id || job.status !== 'succeeded') throw new ConflictException()
-    } else if (saved.current !== body.revision) throw new ConflictException()
+    } else if (saved.current !== body.revision && !await this.canRetry(this.database.db, requester, saved.id, true)) {
+      throw new ConflictException()
+    }
     const { context, document, linked, listed } = await this.inputs(owner, saved.id)
     const sizes = new Map<string, { width: number; height: number }>()
     for (const { asset } of linked) {
@@ -181,7 +193,7 @@ export class EffectsService {
       if (hash(bytes) !== asset.digest) throw new ConflictException()
       sizes.set(asset.local, (await sharp(bytes).metadata()).autoOrient)
     }
-    return this.checks.issue(owner, saved.id, printRisks(context, document, sizes), listed, jobId)
+    return this.checks.issue(requester, saved.id, printRisks(context, document, sizes), listed, jobId)
   }
   constructor(private readonly database: DatabaseService, @Inject(API_SETTINGS) private readonly settings: ApiSettings) {}
 
@@ -219,33 +231,42 @@ export class EffectsService {
     }
   }
 
-  async create(owner: string, body: unknown, authorize: () => Promise<string>) {
+  // jobs.owner 限定取件人和幂等范围，客户归属始终来自保存修订。
+  async create(owner: string, body: unknown, authorize: Authorize, requester = owner) {
     const input = parse(body)
     const requestDigest = input.purpose === 'production' ? hash(Buffer.from(JSON.stringify(input))) : undefined
     const result = await this.database.db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${owner}))`)
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${requester}))`)
+      const activeDesign = await visibleDesign(tx, this.settings, owner, input.designId)
       const [prior] = await tx.select({ job: jobs, design: revisions.design, revision: revisions.revision }).from(jobs)
-        .innerJoin(revisions, eq(revisions.id, jobs.revisionId)).where(and(eq(jobs.owner, owner), eq(jobs.operation, input.operationId)))
+        .innerJoin(revisions, eq(revisions.id, jobs.revisionId)).innerJoin(designs, and(eq(designs.id, revisions.design), activeDesign))
+        .where(and(eq(jobs.owner, requester), eq(jobs.operation, input.operationId)))
       if (prior) {
         if (prior.design !== input.designId || prior.revision !== input.revision ||
           prior.job.production?.requestDigest !== requestDigest) throw new ConflictException()
         return { job: prior.job, fresh: false }
       }
-      const [saved] = await tx.select({ revisionId: revisions.id, revision: designs.revision, listed: products.listed }).from(designs)
+      const [saved] = await tx.select({ revisionId: revisions.id, current: designs.revision, listed: products.listed }).from(designs)
         .innerJoin(contexts, eq(designs.context, contexts.id))
         .innerJoin(versions, eq(versions.id, contexts.version))
         .innerJoin(products, eq(products.id, versions.product))
-        .innerJoin(revisions, and(eq(revisions.design, designs.id), eq(revisions.revision, designs.revision), eq(revisions.owner, owner)))
-        .where(and(eq(designs.owner, owner), eq(designs.id, input.designId))).for('share')
-      if (!saved) throw new NotFoundException()
-      if (saved.revision !== input.revision) throw new ConflictException()
+        .innerJoin(revisions, and(eq(revisions.design, designs.id), eq(revisions.revision, input.revision), eq(revisions.owner, owner)))
+        .where(and(eq(designs.owner, owner), eq(designs.id, input.designId), activeDesign)).for('share')
+      if (!saved) {
+        const [known] = await tx.select({ id: designs.id }).from(designs).where(and(activeDesign, eq(designs.owner, owner), eq(designs.id, input.designId)))
+        if (!known) throw new NotFoundException()
+        throw new ConflictException()
+      }
+      if (saved.current !== input.revision && !await this.canRetry(tx, requester, saved.revisionId, input.purpose === 'production')) {
+        throw new ConflictException()
+      }
       // One active render per practice account bounds the local worker queue.
-      const [active] = await tx.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.owner, owner), inArray(jobs.status, ['running','queued'])))
+      const [active] = await tx.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.owner, requester), inArray(jobs.status, ['running','queued'])))
       if (active) throw new ConflictException()
-      await authorize()
+      if (await authorize(tx) !== requester) throw new ConflictException()
       const check = input.purpose === 'production'
-        ? this.checks.require(input.checkId, owner, saved.revisionId, input.confirmed, saved.listed) : undefined
-      const [job] = await tx.insert(jobs).values({ owner, operation: input.operationId, revisionId: saved.revisionId,
+        ? this.checks.require(input.checkId, requester, saved.revisionId, input.confirmed, saved.listed) : undefined
+      const [job] = await tx.insert(jobs).values({ owner: requester, operation: input.operationId, revisionId: saved.revisionId,
         production: requestDigest ? { requestDigest, revision: input.revision } : null,
         generator, font: SAMPLE_FONT.sha256, status: 'queued', files: [] }).returning()
       return { job, fresh: true, check }
@@ -255,18 +276,22 @@ export class EffectsService {
       this.queue.push({ job: result.job, authorize })
       void this.drain()
     }
-    return this.status(owner, result.job.id)
+    return this.status(requester, result.job.id)
   }
 
   private async owned(owner: string, id: string) {
-    const [row] = await this.database.db.select({ job: jobs, revision: revisions.revision, listed: products.listed }).from(jobs)
-      .innerJoin(revisions, and(eq(revisions.id, jobs.revisionId), eq(revisions.owner, owner)))
-      .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, owner)))
+    const [row] = await this.database.db.select({ designId: designs.id, job: jobs, customer: revisions.owner, revision: revisions.revision, listed: products.listed }).from(jobs)
+      .innerJoin(revisions, eq(revisions.id, jobs.revisionId))
+      .innerJoin(designs, and(eq(designs.id, revisions.design), eq(designs.owner, revisions.owner), activeDesign))
       .innerJoin(contexts, eq(designs.context, contexts.id))
       .innerJoin(versions, eq(versions.id, contexts.version))
       .innerJoin(products, eq(products.id, versions.product))
-      .where(and(eq(jobs.id, id), eq(jobs.owner, owner), gt(jobs.expires, new Date())))
+      .where(and(eq(jobs.id, id), eq(jobs.owner, owner), gt(jobs.expires, new Date()),
+          owner.startsWith('admin:') ? catalogSource(this.settings.practiceAdmin) : eq(revisions.owner, owner)))
     if (!row) throw new NotFoundException()
+    const [available] = await this.database.db.select({ id: designs.id }).from(designs)
+      .where(and(eq(designs.id, row.designId), await visibleDesign(this.database.db, this.settings, row.customer, row.designId)))
+    if (!available) throw new NotFoundException()
     return row
   }
 
@@ -354,9 +379,9 @@ export class EffectsService {
   private async inputs(owner: string, revisionId: string) {
     const db = this.database.db
     const [row] = await db.select({ document: revisions.document, version: versions, variant: variants.external, policy: contexts.policy, listed: products.listed }).from(revisions)
-      .innerJoin(designs, and(eq(revisions.design, designs.id), eq(designs.owner, owner)))
+      .innerJoin(designs, and(eq(revisions.design, designs.id), eq(designs.owner, owner), await visibleDesign(this.database.db, this.settings, owner)))
       .innerJoin(contexts, eq(designs.context, contexts.id)).innerJoin(versions, eq(versions.id, contexts.version))
-      .innerJoin(products, and(eq(versions.product, products.id), eq(products.source, LOCAL_SOURCE)))
+      .innerJoin(products, and(eq(versions.product, products.id), catalogSource(this.settings.practiceAdmin)))
       .leftJoin(variants, and(eq(variants.id, contexts.variant), eq(variants.product, products.id)))
       .where(and(eq(revisions.id, revisionId), eq(revisions.owner, owner)))
     if (!row || row.document.productVersionId !== row.version.id) throw new ConflictException()
@@ -371,7 +396,7 @@ export class EffectsService {
     const linked = await db.select({ asset: assets }).from(references).innerJoin(assets, eq(references.asset, assets.id))
       .where(and(eq(references.revision, revisionId), eq(assets.owner, owner)))
     try {
-      return { context: parseEditingContext(context), document: row.document, photo, linked, listed: row.listed }
+      return { context: parseEditingContext(context), document: row.document, photo, faceImages: item.faceImages, version: row.version.id, linked, listed: row.listed }
     } catch {
       throw new BadRequestException()
     }
@@ -380,7 +405,8 @@ export class EffectsService {
   private async generate(job: Job, authorize: () => Promise<string>) {
     const db = this.database.db
     if (job.generator !== generator || job.font !== SAMPLE_FONT.sha256) throw Error('binding')
-    const inputs = await this.inputs(job.owner, job.revisionId)
+    const { customer } = await this.owned(job.owner, job.id)
+    const inputs = await this.inputs(customer, job.revisionId)
     const { context, document, linked } = inputs
     await db.update(jobs).set({ status: 'running' }).where(eq(jobs.id, job.id))
     const dir = this.directory(job.id)
@@ -413,20 +439,26 @@ export class EffectsService {
 
   private async render(dir: string, inputs: Awaited<ReturnType<EffectsService['inputs']>>,
     options: { thumbnail: true } | { production: { revision: number; generator: string } | null; authorize: () => Promise<string> }) {
-    const { context, document, photo, linked } = inputs
+    const { context, document, photo, faceImages, version, linked } = inputs
     const stage = async (source: string, digest: string, key: string) => {
       const bytes = await readFile(source)
       if (hash(bytes) !== digest) throw Error('source')
       await writeFile(path.join(dir, key), bytes, { flag: 'wx', mode: 0o600 })
     }
     const root = this.settings.catalogDir!
-    await stage(path.join(root, 'products', photo), photo.split('.')[0], 'product')
+    const photos = faceImages ?? [photo]
+    if (faceImages && photos.length !== context.product.faces.length) throw Error('face_images')
+    const directory = faceImages ? path.join(root, 'publication-checks', version) : path.join(root, 'products')
+    const keys = photos.map((_, index) => index ? 'product-' + index : 'product')
+    for (const [index, name] of photos.entries()) {
+      if (!/^[a-f0-9]{64}\.(png|webp)$/.test(name)) throw Error('photo')
+      await stage(path.join(directory, name), name.split('.')[0], keys[index])
+    }
     for (const { asset } of linked) await stage(path.join(root, 'private', asset.id), asset.digest, 'asset-' + asset.local)
     const mode = 'thumbnail' in options ? { thumbnail: true } : { production: options.production }
-    await writeFile(path.join(dir, 'input.json'), JSON.stringify({ context, document, ...mode }), { mode: 0o600 })
+    await writeFile(path.join(dir, 'input.json'), JSON.stringify({ context, document, facePhotos: Boolean(faceImages), ...mode }), { mode: 0o600 })
     if ('authorize' in options) await options.authorize()
-    // Same local resource budget as the text-output worker.
-    await execute(process.execPath, ['--max-old-space-size=256', path.resolve('apps/worker/dist/effect.js'), dir], { timeout: 30000, maxBuffer: 4096 })
-    for (const key of ['input.json','product', ...linked.map(({ asset }) => 'asset-' + asset.local)]) await rm(path.join(dir, key))
+    await renderWorker(dir)
+    for (const key of ['input.json', ...keys, ...linked.map(({ asset }) => 'asset-' + asset.local)]) await rm(path.join(dir, key))
   }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RouterLink, useRoute } from 'vue-router'
-import { LayoutGrid, PanelsTopLeft, Settings, Trash2 } from 'lucide-vue-next'
+import { LayoutGrid, PanelsTopLeft, Trash2 } from 'lucide-vue-next'
 import { mainNavigation } from './navigation'
 
 defineProps<{ layout: 'row' | 'column' }>()
@@ -11,7 +11,6 @@ const icons: Record<string, typeof LayoutGrid> = {
   products: LayoutGrid,
   designs: PanelsTopLeft,
   trash: Trash2,
-  admin: Settings,
 }
 </script>
 <template>
@@ -41,14 +40,14 @@ const icons: Record<string, typeof LayoutGrid> = {
         <span
           v-else
           aria-disabled="true"
-          class="flex min-h-11 cursor-default items-center text-sm font-medium"
-          :class="layout === 'column' ? 'gap-3 px-3 text-muted-foreground' : 'gap-1.5 px-4 text-muted-foreground/60'"
+          class="flex min-h-11 cursor-default items-center text-sm font-medium text-muted-foreground"
+          :class="layout === 'column' ? 'gap-3 px-3' : 'gap-1.5 px-4'"
         >
           <component :is="icons[item.id]" v-if="layout === 'column'" class="size-[18px] shrink-0" aria-hidden="true" />
           {{ item.label }}
           <span
             class="whitespace-nowrap text-muted-foreground"
-            :class="layout === 'column' ? 'ml-auto text-xs font-normal' : 'rounded-sm bg-muted px-1.5 py-0.5 text-[10px] font-medium leading-none'"
+            :class="layout === 'column' ? 'ml-auto text-xs font-normal' : 'rounded-sm border border-border bg-secondary px-1.5 py-0.5 text-[11px] font-medium leading-none'"
           >即将开放</span>
         </span>
       </li>

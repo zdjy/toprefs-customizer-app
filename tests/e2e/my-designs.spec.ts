@@ -157,7 +157,7 @@ test('本人作品按保存规格展示，重试可恢复，换号后迟到的�
   await expect.poll(() => card.locator('img').evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0)
   for (const colorScheme of ['light', 'dark'] as const) {
     await page.emulateMedia({ colorScheme })
-    for (const [width, columns] of [[320, 1], [390, 2], [768, 2], [1024, 3], [1280, 4]] as const) {
+    for (const [width, columns] of [[320, 1], [390, 2], [768, 3], [1024, 4], [1280, 4]] as const) {
       await page.setViewportSize({ width, height: 844 })
       await expect(card.getByRole('heading')).toHaveText(title)
       await expect(card).toBeVisible()
@@ -402,6 +402,10 @@ test('失焦后单击展开的卡片恢复图层和规格，取消保留修改�
   const add = page.getByTestId('add-text')
   const save = page.getByRole('button', { name: '保存设计' })
   await add.click()
+  await page.getByLabel('字体倾斜（°）').fill('8')
+  await page.getByLabel('文字间距（%）').fill('5')
+  await page.getByLabel('段落间距（%）').fill('12')
+  await page.getByLabel('弯曲（度）').fill('-60')
   await save.click()
   const created = page.waitForResponse(response => response.url().endsWith('/v2/designs') && response.request().method() === 'POST')
   await login(page, 'demo-b')
@@ -421,7 +425,7 @@ test('失焦后单击展开的卡片恢复图层和规格，取消保留修改�
     }))
     body.data.items.unshift(...filler)
     await route.fulfill({ response, json: body })
-  }, { times: 1 })
+  }, { times: 2 })
   await page.goto('/my-designs')
   const card = page.getByRole('listitem').filter({ has: page.locator('a[href="' + path + '"]') })
   await expect(page.getByRole('main').getByRole('listitem')).toHaveCount(12)
@@ -431,6 +435,7 @@ test('失焦后单击展开的卡片恢复图层和规格，取消保留修改�
   const designSearch = page.getByRole('searchbox', { name: '搜索设计名称' })
   await designSearch.fill('练习稿 11')
   await expect(page.getByRole('main').getByRole('listitem')).toHaveCount(1)
+  await expect(page.locator('header').getByLabel('商品名称或编号')).toHaveValue('')
   await expect(page.getByTestId('design-usage')).toHaveText('已用 1 / 100 份')
   await filter.selectOption('1')
   await expect(page.getByText('没有匹配的设计')).toBeVisible()
@@ -487,7 +492,8 @@ test('失焦后单击展开的卡片恢复图层和规格，取消保留修改�
   await expect(layers).toHaveText('2 / 20')
   await back.click()
 
-  await card.getByRole('link', { name: /改名/ }).click()
+  await card.getByRole('button', { name: /^更多操作/ }).click()
+  await page.getByRole('button', { name: '改名', exact: true }).click()
   await expect(page.locator('#design-name')).toHaveValue(original.designName || original.product.name)
   await page.locator('#design-name').fill('训练用红哨')
   await page.getByRole('button', { name: '确定', exact: true }).click()
@@ -498,13 +504,17 @@ test('失焦后单击展开的卡片恢复图层和规格，取消保留修改�
   await expect(card.getByRole('heading')).toHaveText('训练用红哨')
   await expect(card).toContainText('修订 3')
 
-  await card.getByRole('link', { name: /复制/ }).click()
+  await card.getByRole('button', { name: /^更多操作/ }).click()
+  await page.getByRole('button', { name: '复制', exact: true }).click()
   await expect(page.getByTestId('save-message')).toContainText('副本尚未保存')
   const copied = page.waitForResponse(response => response.url().endsWith('/v2/designs') && response.request().method() === 'POST')
   await save.click()
   const copyResponse = await copied
   expect(copyResponse.status()).toBe(200)
   expect(copyResponse.request().postDataJSON()).toMatchObject({ designName: '训练用红哨-副本' })
+  expect(copyResponse.request().postDataJSON().document.regions[0].layers[0]).toMatchObject({
+    curveDeg: -60, slantDeg: 8, paragraphSpacingPct: 12, letterSpacingPct: 5,
+  })
   const copyBody = (await copyResponse.json()).data
   expect(copyBody).toMatchObject({ revision: 1 })
   expect(copyBody.designId).not.toBe(designId)
@@ -517,7 +527,7 @@ test('失焦后单击展开的卡片恢复图层和规格，取消保留修改�
   await expect(usage).toHaveText('已用 2 / 100 份')
   const titles = page.getByRole('main').getByRole('listitem').getByRole('heading')
   await expect(titles).toHaveText(['训练用红哨-副本', '训练用红哨'])
-  await page.getByLabel('按更新时间排序').selectOption('oldest')
+  await page.getByLabel('排序方式').selectOption('oldest')
   await expect(titles).toHaveText(['训练用红哨', '训练用红哨-副本'])
   const search = page.getByRole('searchbox', { name: '搜索设计名称' })
   await search.fill(' 副本 ')
@@ -745,7 +755,7 @@ test.describe('卡片下载重试', () => {
     const retry = dialog.getByRole('button', { name: '重试' })
     const back = dialog.getByRole('button', { name: '返回列表', exact: true })
     async function openEffect() {
-      await card.getByRole('button', { name: /^下载 / }).tap()
+      await card.getByRole('button', { name: /^下载与更多操作 / }).tap()
       await page.getByRole('button', { name: '下载效果图', exact: true }).tap()
     }
     await openEffect()
@@ -910,7 +920,8 @@ test('复制超限列出所有区域和文字问题，可定位修正，内容�
     await pool.query('update product_publications set version=$1 where product=$2', [version.id, current.product])
     await page.goto('/my-designs')
     const card = page.getByRole('listitem').filter({ has: page.locator('a[href="/my-designs/' + designId + '"]') })
-    await card.getByRole('link', { name: /^复制/ }).click()
+    await card.getByRole('button', { name: /^更多操作/ }).click()
+    await page.getByRole('button', { name: '复制', exact: true }).click()
     const issues = page.getByRole('region', { name: '副本超限项目', exact: true })
     for (const width of [320, 390, 768, 1280]) {
       await page.setViewportSize({ width, height: 900 })
